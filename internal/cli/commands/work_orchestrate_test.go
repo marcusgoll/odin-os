@@ -134,6 +134,52 @@ func TestRunWorkOrchestrateStartMaterializesDelegations(t *testing.T) {
 	}
 }
 
+func TestRunWorkOrchestrateApproveAllowsStart(t *testing.T) {
+	ctx := context.Background()
+	store := openWorkCommandStore(t)
+	defer store.Close()
+	projectRegistry := commandProjectRegistry(t)
+
+	var planOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "plan", "--project", "alpha", "--objective", "Ship feature", "--json"}, &planOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate plan) error = %v", err)
+	}
+
+	var approveOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "approve", "--task", "orchestration-plan-ship-feature", "--json"}, &approveOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate approve) error = %v", err)
+	}
+	var approvePayload struct {
+		PlanVersion     int    `json:"plan_version"`
+		ApprovalState   string `json:"approval_state"`
+		Blocked         bool   `json:"blocked"`
+		AdmissionReason string `json:"admission_reason"`
+	}
+	if err := json.Unmarshal([]byte(approveOutput.String()), &approvePayload); err != nil {
+		t.Fatalf("decode approve output %q: %v", approveOutput.String(), err)
+	}
+	if approvePayload.PlanVersion != 2 || approvePayload.ApprovalState != "approved" || approvePayload.Blocked || approvePayload.AdmissionReason != "" {
+		t.Fatalf("approve payload = %+v, want version 2 approved unblocked", approvePayload)
+	}
+
+	var startOutput strings.Builder
+	err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", "orchestration-plan-ship-feature", "--json"}, &startOutput)
+	if err != nil {
+		t.Fatalf("RunWork(orchestrate start after approve) error = %v", err)
+	}
+	var startPayload struct {
+		ChildDelegationCount int    `json:"child_delegation_count"`
+		ConvergenceMode      string `json:"convergence_mode"`
+		BlockedReason        string `json:"blocked_reason"`
+	}
+	if err := json.Unmarshal([]byte(startOutput.String()), &startPayload); err != nil {
+		t.Fatalf("decode start output %q: %v", startOutput.String(), err)
+	}
+	if startPayload.ChildDelegationCount != 2 || startPayload.ConvergenceMode != "review_gate" || startPayload.BlockedReason != "" {
+		t.Fatalf("start payload = %+v, want materialized default implementation+review", startPayload)
+	}
+}
+
 func TestRunWorkOrchestrateStartReusesExistingMaterialization(t *testing.T) {
 	ctx := context.Background()
 	store := openWorkCommandStore(t)
@@ -212,6 +258,42 @@ func TestRunWorkOrchestrateReviewBlocksOnUnresolvedRisks(t *testing.T) {
 	}
 	if payload.ShippingGateState != "blocked" || payload.TerminalReason != "swarm_unresolved_risks" {
 		t.Fatalf("review payload gate/reason = %s/%s, want blocked/swarm_unresolved_risks", payload.ShippingGateState, payload.TerminalReason)
+	}
+}
+
+func TestRunWorkOrchestrateReviewRejectsIncompleteProducerResults(t *testing.T) {
+	ctx := context.Background()
+	store := openWorkCommandStore(t)
+	defer store.Close()
+	projectRegistry := commandProjectRegistry(t)
+
+	plan := mustCreateApprovedWorkOrchestratePlan(t, ctx, store, projectRegistry, "Ship feature", "orchestration-plan-ship-feature")
+	var startOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", plan.Task.Key, "--json"}, &startOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate start) error = %v", err)
+	}
+
+	var output strings.Builder
+	err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "review", "--task", plan.Task.Key, "--summary", "Early review", "--evidence", "go test ./...", "--json"}, &output)
+	if err == nil {
+		t.Fatalf("RunWork(orchestrate review without producer results) error = nil output=%q, want swarm_results_pending", output.String())
+	}
+	if !strings.Contains(err.Error(), "swarm_results_pending") {
+		t.Fatalf("error = %v, want swarm_results_pending", err)
+	}
+	reviewer, findErr := orchestrationReviewerDelegation(ctx, store, plan.Task.ID)
+	if findErr != nil {
+		t.Fatalf("orchestrationReviewerDelegation() error = %v", findErr)
+	}
+	artifacts, listErr := store.ListDelegationArtifacts(ctx, sqlite.ListDelegationArtifactsParams{
+		DelegationID: reviewer.ID,
+		ArtifactType: "result",
+	})
+	if listErr != nil {
+		t.Fatalf("ListDelegationArtifacts(reviewer) error = %v", listErr)
+	}
+	if len(artifacts) != 0 {
+		t.Fatalf("reviewer result artifacts len = %d, want no stale early review artifact", len(artifacts))
 	}
 }
 

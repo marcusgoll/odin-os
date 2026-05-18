@@ -15,6 +15,8 @@ The first proven slice is deterministic and local:
 
 - `odin work orchestrate plan` creates a parent orchestration-plan Work Item and
   immutable plan artifact.
+- `odin work orchestrate approve` appends an approved immutable plan version
+  through the same Work Item artifact authority.
 - `odin work orchestrate status` reads that Work Item and artifact back through
   the repo-local binary.
 - `shipping-ready is a projection over evidence`, not a primary persisted Work
@@ -45,7 +47,19 @@ Expected proof:
 
 ## Start
 
-Start is the admission point for an already approved plan:
+Approve a reviewed plan before start:
+
+```bash
+odin work orchestrate approve --task <plan-task-key> --json
+```
+
+Expected proof:
+
+- a new plan version is appended rather than overwriting the draft
+- `approval_state` reads back as `approved`
+- `admission_reason` is empty
+
+Start is the admission point for an approved plan:
 
 ```bash
 odin work orchestrate start --from-plan <plan-task-key> --json
@@ -116,15 +130,21 @@ tmp_root="$(mktemp -d)" && \
     --project odin-core \
     --objective "Prove multi-agent orchestration smoke path" \
     --json && \
+  ODIN_ROOT="$tmp_root" ./bin/odin work orchestrate approve \
+    --task orchestration-plan-prove-multi-agent-orchestration-smoke-path \
+    --json && \
+  ODIN_ROOT="$tmp_root" ./bin/odin work orchestrate start \
+    --from-plan orchestration-plan-prove-multi-agent-orchestration-smoke-path \
+    --json && \
   ODIN_ROOT="$tmp_root" ./bin/odin work orchestrate status \
     --task orchestration-plan-prove-multi-agent-orchestration-smoke-path \
     --json
 ```
 
-This smoke proves deterministic local operator flow for plan creation and
-status readback. It does not prove live `codex_headless` parallel executor
-readiness, child mutation, reviewer convergence, merge, deploy, publish, or
-external side effects.
+This smoke proves deterministic local operator flow for plan creation, approval,
+delegation materialization, and status readback. It does not prove live
+`codex_headless` parallel executor readiness, child mutation, reviewer
+convergence, merge, deploy, publish, or external side effects.
 
 ## Non-Goals
 

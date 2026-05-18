@@ -64,6 +64,7 @@ Each state claim must map to one of these existing operator surfaces:
 | `odin work status [--json]` | counts Work Items, open Work Items, active Run Attempts, pending approvals, delivery profiles, failed retryable Work Items, retry-blocked Work Items, explicit intent Work Items, fallback intent Work Items, and any intent backfilled during the readback |
 | `odin work start --project <key> --title <text> [--intent ...]` | creates a queued Work Item and persists explicit operator intent when provided or derived delivery-profile intent when omitted |
 | `odin work orchestrate plan --project <key> --objective <text> [--json]` | creates an orchestration-plan Work Item and immutable plan artifact without launching child work |
+| `odin work orchestrate approve --task <id\|key> [--json]` | appends an approved immutable plan version so the operator can admit the plan without direct store edits |
 | `odin work orchestrate status --task <id\|key> [--json]` | reads orchestration state from the existing Work Item, Run Attempt, delegation, approval, artifact, event, and projection substrate |
 | `odin work orchestrate start --from-plan <id\|key> [--json]` | admits an approved plan into existing delegation and Work Item execution surfaces when policy, approval, and scope gates pass |
 | `odin work orchestrate review --task <id\|key> [--json]` | reports or runs the review gate through existing review, artifact, and convergence evidence |
