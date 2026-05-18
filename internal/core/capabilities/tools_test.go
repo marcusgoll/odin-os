@@ -3,6 +3,7 @@ package capabilities
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"odin-os/internal/registry"
@@ -56,6 +57,46 @@ func TestBuiltinToolDescriptorsExposeVisibleTools(t *testing.T) {
 	}
 	if _, ok := descriptors["hidden_alias"]; ok {
 		t.Fatalf("hidden alias descriptor was exposed")
+	}
+}
+
+func TestBuiltinToolDescriptorsExposeCurationMetadata(t *testing.T) {
+	t.Parallel()
+
+	descriptors := BuiltinToolDescriptors(map[string]catalog.ToolDefinition{
+		"project_status": {
+			Key:       "project_status",
+			Title:     "Project Status",
+			Summary:   "Summarizes managed project status for planning.",
+			Scopes:    []string{"global", "project"},
+			Tags:      []string{"project", "status"},
+			SourceRef: "builtin://project_status",
+			Schema:    map[string]any{"type": "object"},
+			Curation: registry.CurationMetadata{
+				Status:            "curated",
+				QualityLevel:      "runtime_proven",
+				RiskClass:         "read_only",
+				ProofRequirements: []string{"invocation", "operator_readback"},
+				PreferredFor:      []string{"status_readback"},
+			},
+		},
+	})
+
+	descriptor := descriptors["project_status"]
+	if descriptor.Curation.Status != "curated" {
+		t.Fatalf("descriptor.Curation.Status = %q, want curated", descriptor.Curation.Status)
+	}
+	if descriptor.Curation.QualityLevel != "runtime_proven" {
+		t.Fatalf("descriptor.Curation.QualityLevel = %q, want runtime_proven", descriptor.Curation.QualityLevel)
+	}
+	if descriptor.Curation.RiskClass != "read_only" {
+		t.Fatalf("descriptor.Curation.RiskClass = %q, want read_only", descriptor.Curation.RiskClass)
+	}
+	if !slices.Contains(descriptor.Curation.ProofRequirements, "operator_readback") {
+		t.Fatalf("descriptor.Curation.ProofRequirements = %+v, want operator_readback", descriptor.Curation.ProofRequirements)
+	}
+	if !slices.Contains(descriptor.Curation.PreferredFor, "status_readback") {
+		t.Fatalf("descriptor.Curation.PreferredFor = %+v, want status_readback", descriptor.Curation.PreferredFor)
 	}
 }
 

@@ -84,6 +84,7 @@ func BuiltinToolDescriptors(definitions map[string]catalog.ToolDefinition) map[s
 			Availability: registry.Availability{Scope: primaryScope(definition.Scopes)},
 			Scopes:       append([]string(nil), definition.Scopes...),
 			Tags:         append([]string(nil), definition.Tags...),
+			Curation:     cloneCurationMetadata(definition.Curation),
 			InputSchema: registry.SchemaRef{
 				Ref:  "schema://odin/tools/" + definition.Key + "/input",
 				Type: schemaType(definition.Schema),

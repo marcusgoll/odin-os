@@ -157,6 +157,15 @@ func compileItem(document registry.ParsedDocument) registry.Item {
 		Dependencies:   dependencies,
 		Execution:      execution,
 		Implementation: implementation,
+		Curation: registry.CurationMetadata{
+			Status:            frontmatter.Curation.Status,
+			QualityLevel:      frontmatter.Curation.QualityLevel,
+			RiskClass:         frontmatter.Curation.RiskClass,
+			ProofRequirements: append([]string(nil), frontmatter.Curation.ProofRequirements...),
+			PreferredFor:      append([]string(nil), frontmatter.Curation.PreferredFor...),
+			BlockedReason:     frontmatter.Curation.BlockedReason,
+			Replacement:       frontmatter.Curation.Replacement,
+		},
 
 		Key:                key,
 		Title:              fallbackString(frontmatter.Title, name),
