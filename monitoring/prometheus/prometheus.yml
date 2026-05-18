@@ -24,6 +24,12 @@ scrape_configs:
       - targets:
           - "cadvisor:8080"
 
+  - job_name: "host-oom-exporter"
+    metrics_path: "/metrics.prom"
+    static_configs:
+      - targets:
+          - "host-oom-exporter:19104"
+
   - job_name: "blackbox"
     metrics_path: "/probe"
     params:

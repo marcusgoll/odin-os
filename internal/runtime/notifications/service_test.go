@@ -122,7 +122,7 @@ func TestPushUnavailableFallsBackToInAppNotificationCenter(t *testing.T) {
 	}
 }
 
-func TestRoutePendingEventsIsIdempotentForActionRequiredEvents(t *testing.T) {
+func TestRoutePendingEventsDoesNotRescanRoutedActionRequiredEvents(t *testing.T) {
 	ctx := context.Background()
 	store := openNotificationStore(t)
 	workspace := bootstrapNotificationWorkspace(t, ctx, store)
@@ -143,8 +143,11 @@ func TestRoutePendingEventsIsIdempotentForActionRequiredEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RoutePendingEvents(second) error = %v", err)
 	}
-	if first.Created != 1 || second.Created != 0 || second.Deduplicated != 1 {
-		t.Fatalf("first=%+v second=%+v, want one created then deduplicated", first, second)
+	if first.Observed != 1 || first.Created != 1 {
+		t.Fatalf("first=%+v, want one observed and created", first)
+	}
+	if second.Observed != 0 || second.Created != 0 || second.Deduplicated != 0 {
+		t.Fatalf("second=%+v, want no routed events rescanned after checkpoint", second)
 	}
 	records, err := store.ListNotifications(ctx, sqlite.ListNotificationsParams{WorkspaceID: workspace.ID})
 	if err != nil {
@@ -152,6 +155,18 @@ func TestRoutePendingEventsIsIdempotentForActionRequiredEvents(t *testing.T) {
 	}
 	if len(records) != 1 {
 		t.Fatalf("notifications len = %d, want no spam duplicate", len(records))
+	}
+}
+
+func TestRoutePendingStartAfterIDSkipsOversizedHistoricalBacklog(t *testing.T) {
+	if got := routePendingStartAfterID(100, 200); got != 100 {
+		t.Fatalf("routePendingStartAfterID(small backlog) = %d, want 100", got)
+	}
+	if got := routePendingStartAfterID(100, 100_000); got != 95_000 {
+		t.Fatalf("routePendingStartAfterID(large backlog) = %d, want 95000", got)
+	}
+	if got := routePendingStartAfterID(0, 100_000); got != 0 {
+		t.Fatalf("routePendingStartAfterID(no checkpoint) = %d, want 0", got)
 	}
 }
 

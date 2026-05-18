@@ -136,23 +136,30 @@ func TestInitialAlertsUseApprovedTelemetryBoundaries(t *testing.T) {
 		"odin_os_health_score",
 		"odin_os_telemetry_stale",
 		"odin_os_backup_age_seconds",
-		"absent(odin_os_backup_age_seconds)",
 		"odin_os_restore_test_age_seconds",
-		"absent(odin_os_restore_test_age_seconds)",
 		"odin_os_critical_service_up",
-		"absent(odin_os_critical_service_up)",
 		"odin_os_critical_container_up",
-		"absent(odin_os_critical_container_up)",
 		"node_filesystem_avail_bytes",
-		"absent(node_filesystem_size_bytes",
 		"odin_os_security_updates_pending_total",
-		"absent(odin_os_security_updates_pending_total)",
 		"odin_os_reboot_required",
-		"absent(odin_os_reboot_required)",
 		"probe_success",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("alerts missing approved telemetry expression %s", want)
+		}
+	}
+	for _, notWant := range []string{
+		"MetricAbsent",
+		"absent(odin_os_backup_age_seconds)",
+		"absent(odin_os_restore_test_age_seconds)",
+		"absent(odin_os_critical_service_up)",
+		"absent(odin_os_critical_container_up)",
+		"absent(node_filesystem_size_bytes",
+		"absent(odin_os_security_updates_pending_total)",
+		"absent(odin_os_reboot_required)",
+	} {
+		if strings.Contains(text, notWant) {
+			t.Fatalf("alerts must not fire on optional telemetry absence: %s", notWant)
 		}
 	}
 }

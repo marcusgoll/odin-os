@@ -104,7 +104,10 @@ func renderActiveExecution(view overview.View, width, height int) string {
 	tableHeight := height - 1
 	if tableHeight < 4 {
 		// Not enough room for a real table, render list
-		for _, r := range view.Observability.ActiveRuns {
+		for i, r := range view.Observability.ActiveRuns {
+			if i >= tableHeight {
+				break
+			}
 			lines = append(lines, fmt.Sprintf("run=%d work_item=%s status=%s", r.RunID, r.WorkItemKey, r.Status))
 		}
 		return strings.Join(lines, "\n")
@@ -263,7 +266,10 @@ func renderWorkItems(view overview.View, width, height int) string {
 
 	tableHeight := height - 1
 	if tableHeight < 4 {
-		for _, item := range view.WorkItems {
+		for i, item := range view.WorkItems {
+			if i >= tableHeight {
+				break
+			}
 			lines = append(lines, fmt.Sprintf("%s %s", item.WorkItemKey, item.Status))
 		}
 		return strings.Join(lines, "\n")
@@ -331,7 +337,10 @@ func renderInitiatives(view overview.View, width, height int) string {
 
 	tableHeight := height - 1
 	if tableHeight < 4 {
-		for _, init := range view.Initiatives {
+		for i, init := range view.Initiatives {
+			if i >= tableHeight {
+				break
+			}
 			lines = append(lines, fmt.Sprintf("%s %s", init.InitiativeKey, init.Status))
 		}
 		return strings.Join(lines, "\n")
@@ -399,7 +408,10 @@ func renderCompanions(view overview.View, width, height int) string {
 
 	tableHeight := height - 1
 	if tableHeight < 4 {
-		for _, c := range view.Companions.Items {
+		for i, c := range view.Companions.Items {
+			if i >= tableHeight {
+				break
+			}
 			lines = append(lines, fmt.Sprintf("%s %s", c.CompanionKey, c.Status))
 		}
 		return strings.Join(lines, "\n")

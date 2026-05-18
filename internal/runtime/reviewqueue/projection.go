@@ -44,6 +44,7 @@ type Projection struct {
 	KnowledgeCount      int
 	SkillArtifactCount  int
 	MemoryProposalCount int
+	PullRequestCount    int
 	RecoveryCount       int
 	FailedWorkCount     int
 }
@@ -54,24 +55,26 @@ func Project(entries []Entry) Projection {
 		TotalCount: len(entries),
 	}
 	for _, entry := range entries {
-		switch sourceType := strings.ToLower(strings.TrimSpace(entry.SourceType)); sourceType {
-		case "intake_review", "intake_approval", "intake_goal_conversion":
-			projection.IntakeCount++
-		case "goal", "goal_blocker":
-			projection.GoalCount++
+	switch sourceType := strings.ToLower(strings.TrimSpace(entry.SourceType)); sourceType {
+	case "intake_review", "intake_approval", "intake_goal_conversion":
+		projection.IntakeCount++
+	case "goal", "goal_blocker":
+		projection.GoalCount++
 		case "task_approval":
 			projection.ApprovalCount++
 		case "context_pack":
 			projection.KnowledgeCount++
-		case "skill_artifact", "design_artifact":
-			projection.SkillArtifactCount++
-		case "memory_proposal":
-			projection.MemoryProposalCount++
-		case "recovery":
-			projection.RecoveryCount++
-		case "failed_work":
-			projection.FailedWorkCount++
-		}
+	case "skill_artifact", "design_artifact":
+		projection.SkillArtifactCount++
+	case "memory_proposal":
+		projection.MemoryProposalCount++
+	case "pull_request":
+		projection.PullRequestCount++
+	case "recovery":
+		projection.RecoveryCount++
+	case "failed_work":
+		projection.FailedWorkCount++
+	}
 	}
 	return projection
 }

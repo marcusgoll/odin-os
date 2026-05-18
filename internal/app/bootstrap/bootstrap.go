@@ -220,18 +220,8 @@ func promptRendererConfig(repoRoot string) (prompts.Renderer, string) {
 }
 
 func RefreshReadinessSamples(ctx context.Context, app App, registryHealthy bool) error {
-	if registryHealthy {
-		versionHash, err := registryVersionHash(filepath.Join(app.RepoRoot, "registry"))
-		if err != nil {
-			return err
-		}
-		if _, err := app.Store.RecordRegistryVersion(ctx, sqlite.RecordRegistryVersionParams{
-			Source:      "registry",
-			VersionHash: versionHash,
-			Notes:       "doctor refresh",
-		}); err != nil {
-			return err
-		}
+	if err := RefreshSourceFreshness(ctx, app.Store, filepath.Join(app.RepoRoot, "registry"), registryHealthy, "doctor refresh"); err != nil {
+		return err
 	}
 
 	if err := (healthsvc.Service{}).SampleConfiguredExecutors(ctx, app.Store, app.ExecutorConfig, app.Executors, "doctor"); err != nil {
@@ -242,6 +232,24 @@ func RefreshReadinessSamples(ctx context.Context, app App, registryHealthy bool)
 		return err
 	}
 
+	return nil
+}
+
+func RefreshSourceFreshness(ctx context.Context, store *sqlite.Store, registryRoot string, registryHealthy bool, notes string) error {
+	if !registryHealthy || registryRoot == "" {
+		return nil
+	}
+	versionHash, err := registryVersionHash(registryRoot)
+	if err != nil {
+		return err
+	}
+	if _, err := store.RecordRegistryVersion(ctx, sqlite.RecordRegistryVersionParams{
+		Source:      "registry",
+		VersionHash: versionHash,
+		Notes:       notes,
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 

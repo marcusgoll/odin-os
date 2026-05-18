@@ -34,6 +34,11 @@ type RoutePendingResult struct {
 	Ignored      int `json:"ignored"`
 }
 
+const (
+	routePendingEventBatchLimit   = 500
+	routePendingEventBacklogLimit = 5000
+)
+
 type TestEventParams struct {
 	NotificationType string
 	Priority         string
@@ -98,19 +103,13 @@ func (service Service) RoutePendingEvents(ctx context.Context) (RoutePendingResu
 	if err != nil {
 		return RoutePendingResult{}, err
 	}
-	records, err := service.Store.ListEvents(ctx, sqlite.ListEventsParams{})
+	afterEventID, err := service.routePendingStartEventID(ctx, workspace.ID)
 	if err != nil {
 		return RoutePendingResult{}, err
 	}
-	existingNotifications, err := service.Store.ListNotifications(ctx, sqlite.ListNotificationsParams{WorkspaceID: workspace.ID, Limit: 200})
+	records, err := service.listRouteableEvents(ctx, afterEventID, routePendingEventBatchLimit)
 	if err != nil {
 		return RoutePendingResult{}, err
-	}
-	seen := make(map[int64]struct{}, len(existingNotifications))
-	for _, notification := range existingNotifications {
-		if notification.SourceEventID != nil {
-			seen[*notification.SourceEventID] = struct{}{}
-		}
 	}
 
 	var result RoutePendingResult
@@ -120,17 +119,148 @@ func (service Service) RoutePendingEvents(ctx context.Context) (RoutePendingResu
 			continue
 		}
 		result.Observed++
-		if _, ok := seen[record.ID]; ok {
-			result.Deduplicated++
-			continue
-		}
 		if _, err := service.RouteEvent(ctx, record); err != nil {
 			return RoutePendingResult{}, err
 		}
-		seen[record.ID] = struct{}{}
 		result.Created++
 	}
 	return result, nil
+}
+
+func (service Service) routePendingStartEventID(ctx context.Context, workspaceID int64) (int64, error) {
+	if service.Store == nil {
+		return 0, fmt.Errorf("notification store is required")
+	}
+	var lastRouted int64
+	if err := service.Store.DB().QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(source_event_id), 0)
+		FROM notifications
+		WHERE workspace_id = ?
+		  AND source_event_id IS NOT NULL
+	`, workspaceID).Scan(&lastRouted); err != nil {
+		return 0, err
+	}
+	var latestEvent int64
+	if err := service.Store.DB().QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(id), 0)
+		FROM events
+	`).Scan(&latestEvent); err != nil {
+		return 0, err
+	}
+	return routePendingStartAfterID(lastRouted, latestEvent), nil
+}
+
+func routePendingStartAfterID(lastRouted int64, latestEvent int64) int64 {
+	if latestEvent <= 0 || lastRouted <= 0 {
+		return lastRouted
+	}
+	if latestEvent-lastRouted <= routePendingEventBacklogLimit {
+		return lastRouted
+	}
+	return latestEvent - routePendingEventBacklogLimit
+}
+
+func (service Service) listRouteableEvents(ctx context.Context, afterEventID int64, limit int) ([]runtimeevents.Record, error) {
+	if service.Store == nil {
+		return nil, fmt.Errorf("notification store is required")
+	}
+	if limit <= 0 {
+		limit = routePendingEventBatchLimit
+	}
+
+	rows, err := service.Store.DB().QueryContext(ctx, `
+		SELECT id, stream_type, stream_id, event_type, event_version, scope, project_id, task_id, run_id, payload_json, occurred_at
+		FROM events
+		WHERE id > ?
+		  AND (
+			event_type IN (
+				?,
+				?,
+				?,
+				?,
+				?,
+				?,
+				?
+			)
+			OR (
+				event_type = ?
+				AND payload_json LIKE ?
+			)
+		  )
+		ORDER BY id ASC
+		LIMIT ?
+	`,
+		afterEventID,
+		string(runtimeevents.EventApprovalRequested),
+		string(runtimeevents.EventIntakeClarificationNeeded),
+		string(runtimeevents.EventIntakeReviewClarificationRequested),
+		string(runtimeevents.EventAutomationTriggerMaterialized),
+		string(runtimeevents.EventBrowserSessionLoginRequested),
+		string(runtimeevents.EventIncidentOpened),
+		string(runtimeevents.EventFollowUpMaterialized),
+		string(runtimeevents.EventRunFinished),
+		`%"status":"failed"%`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var records []runtimeevents.Record
+	for rows.Next() {
+		record, err := scanRouteableEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
+}
+
+func scanRouteableEvent(row interface{ Scan(...any) error }) (runtimeevents.Record, error) {
+	var record runtimeevents.Record
+	var streamType string
+	var eventType string
+	var projectID sql.NullInt64
+	var taskID sql.NullInt64
+	var runID sql.NullInt64
+	var payload string
+	var occurredAt string
+	if err := row.Scan(
+		&record.ID,
+		&streamType,
+		&record.StreamID,
+		&eventType,
+		&record.Version,
+		&record.Scope,
+		&projectID,
+		&taskID,
+		&runID,
+		&payload,
+		&occurredAt,
+	); err != nil {
+		return runtimeevents.Record{}, err
+	}
+
+	parsed, err := time.Parse(time.RFC3339Nano, occurredAt)
+	if err != nil {
+		return runtimeevents.Record{}, err
+	}
+	record.StreamType = runtimeevents.StreamType(streamType)
+	record.Type = runtimeevents.Type(eventType)
+	if projectID.Valid {
+		record.ProjectID = &projectID.Int64
+	}
+	if taskID.Valid {
+		record.TaskID = &taskID.Int64
+	}
+	if runID.Valid {
+		record.RunID = &runID.Int64
+	}
+	record.Payload = json.RawMessage(payload)
+	record.OccurredAt = parsed
+	return record, nil
 }
 
 func (service Service) RouteTestEvent(ctx context.Context, params TestEventParams) (Outcome, error) {

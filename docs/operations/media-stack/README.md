@@ -19,3 +19,14 @@ Each playbook follows the same structure:
 - `Closeout`
 
 Use these playbooks together with `docs/contracts/media-stack-operations.md` and `docs/contracts/homelab-operations.md`.
+
+Current playbooks:
+
+- `disk-pressure.md`
+- `import-failures.md`
+- `indexer-degradation.md`
+- `mount-mismatch.md`
+- `plex-down.md`
+- `qbittorrent-recovery-and-reachability.md`
+- `seedbox-sync.md`
+- `vpn-downloader.md`

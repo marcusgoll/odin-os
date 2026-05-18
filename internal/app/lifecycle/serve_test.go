@@ -30,6 +30,7 @@ import (
 	runtimeevents "odin-os/internal/runtime/events"
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
+	runtimenotifications "odin-os/internal/runtime/notifications"
 	runtimestate "odin-os/internal/runtime/state"
 	"odin-os/internal/store/sqlite"
 	"odin-os/internal/vcs/leases"
@@ -152,12 +153,21 @@ func TestRunHealthcheckUsesConfiguredEnvFileRuntimeRoot(t *testing.T) {
 	holdServiceLock(t, runtimeRoot)
 
 	envFile := filepath.Join(t.TempDir(), "odin-os.env")
-	if err := os.WriteFile(envFile, []byte("ODIN_ROOT="+runtimeRoot+"\nODIN_HTTP_ADDR=127.0.0.1:9444\n"), 0o600); err != nil {
+	envContent := strings.Join([]string{
+		"ODIN_ROOT=" + runtimeRoot,
+		"ODIN_HTTP_ADDR=127.0.0.1:9444",
+		"ODIN_CORE_GIT_ROOT=" + repoRoot,
+		"ODIN_CODEX_HOST_DRIVER_SOCKET=" + filepath.Join(runtimeRoot, "codex-driver.sock"),
+		"",
+	}, "\n")
+	if err := os.WriteFile(envFile, []byte(envContent), 0o600); err != nil {
 		t.Fatalf("write env file: %v", err)
 	}
 	t.Setenv("ODIN_ENV_FILE", envFile)
 	t.Setenv("ODIN_ROOT", "")
 	t.Setenv("ODIN_HTTP_ADDR", "")
+	t.Setenv("ODIN_CORE_GIT_ROOT", "")
+	t.Setenv("ODIN_CODEX_HOST_DRIVER_SOCKET", "")
 
 	var stdout bytes.Buffer
 	if err := Run(context.Background(), repoRoot, []string{"healthcheck"}, strings.NewReader(""), &stdout); err != nil {
@@ -771,19 +781,22 @@ service:
 	if err != nil {
 		t.Fatalf("GetGoal() error = %v", err)
 	}
-	if got.Status != sqlite.GoalStatusRunning || got.CurrentRunID == nil {
-		t.Fatalf("goal after serve = %+v, want running with active run", got)
+	if got.Status != sqlite.GoalStatusBlocked {
+		t.Fatalf("goal after serve = %+v, want blocked when odin-core transition authority is unavailable", got)
 	}
 	runs, err := store.ListGoalRunsByGoalID(context.Background(), goal.ID)
 	if err != nil {
 		t.Fatalf("ListGoalRunsByGoalID() error = %v", err)
 	}
-	if len(runs) != 1 {
-		t.Fatalf("runs len = %d, want one active run from serve tick", len(runs))
+	if len(runs) != 1 || runs[0].Status != sqlite.GoalRunStatusFailed {
+		t.Fatalf("goal runs = %+v, want one failed delegation run", runs)
 	}
 	counts := countServeGoalEvents(t, store)
-	if counts[string(runtimeevents.EventGoalRunnerObserved)] != 1 || counts[string(runtimeevents.EventGoalRunStarted)] != 1 {
-		t.Fatalf("goal event counts = %#v, want serve observed and started", counts)
+	if counts[string(runtimeevents.EventGoalRunStarted)] != 1 {
+		t.Fatalf("goal event counts = %#v, want serve goal_run.started", counts)
+	}
+	if counts[string(runtimeevents.EventGoalBlockerRecorded)] != 1 {
+		t.Fatalf("goal event counts = %#v, want delegation failure blocker", counts)
 	}
 }
 
@@ -1523,6 +1536,113 @@ func TestRunHealthCycleDoesNotPromoteDrainingRuntimeToReady(t *testing.T) {
 	}
 	if state.Status != "draining" {
 		t.Fatalf("RuntimeState.Status = %q, want %q", state.Status, "draining")
+	}
+}
+
+func TestRunHealthCycleMarksReadyBeforeSlowNotificationRouting(t *testing.T) {
+	root := createRuntimeRoot(t)
+	ctx := bootstrap.WithBootID(context.Background(), "boot-test")
+	app, err := bootstrap.Load(ctx, root, root)
+	if err != nil {
+		t.Fatalf("bootstrap.Load() error = %v", err)
+	}
+	defer app.Store.Close()
+
+	if _, err := app.Store.DB().ExecContext(context.Background(), `
+		WITH RECURSIVE n(value) AS (
+			SELECT 1
+			UNION ALL
+			SELECT value + 1 FROM n WHERE value < 100000
+		)
+		INSERT INTO events (stream_type, stream_id, event_type, event_version, scope, payload_json, occurred_at)
+		SELECT 'test', value, 'test.noop', 1, 'global', '{}', '2026-01-01T00:00:00Z'
+		FROM n
+	`); err != nil {
+		t.Fatalf("seed event backlog error = %v", err)
+	}
+
+	healthCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	runHealthCycle(healthCtx, healthLoopDeps{
+		Store:        app.Store,
+		RuntimeState: app.RuntimeState,
+		Health: healthsvc.Service{
+			DB:           app.Store.DB(),
+			Config:       healthsvc.DefaultConfig(),
+			ExecutorKeys: enabledExecutorKeys(app.ExecutorConfig),
+		},
+		Notifications:      runtimenotifications.Service{Store: app.Store},
+		Executors:          app.Executors,
+		ExecutorConfig:     app.ExecutorConfig,
+		RegistryHealthy:    len(app.RegistryDiagnostics) == 0,
+		ProjectionSurfaces: bootstrap.ServiceOwnedProjectionSurfaces(),
+		BootID:             "boot-test",
+		RuntimeRoot:        root,
+	}, nil)
+
+	state, err := app.Store.GetRuntimeState(context.Background())
+	if err != nil {
+		t.Fatalf("GetRuntimeState() error = %v", err)
+	}
+	if state.Status != "ready" {
+		t.Fatalf("RuntimeState.Status = %q, want ready despite slow notification routing", state.Status)
+	}
+}
+
+func TestRunHealthCycleRefreshesSourceFreshness(t *testing.T) {
+	root := createRuntimeRoot(t)
+	ctx := bootstrap.WithBootID(context.Background(), "boot-test")
+	app, err := bootstrap.Load(ctx, root, root)
+	if err != nil {
+		t.Fatalf("bootstrap.Load() error = %v", err)
+	}
+	defer app.Store.Close()
+
+	stale := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := app.Store.DB().ExecContext(context.Background(), `
+		UPDATE registry_versions
+		SET compiled_at = ?
+	`, stale); err != nil {
+		t.Fatalf("stale registry version update error = %v", err)
+	}
+
+	runHealthCycle(context.Background(), healthLoopDeps{
+		Store:        app.Store,
+		RuntimeState: app.RuntimeState,
+		Health: healthsvc.Service{
+			DB:           app.Store.DB(),
+			Config:       healthsvc.DefaultConfig(),
+			ExecutorKeys: enabledExecutorKeys(app.ExecutorConfig),
+		},
+		Notifications:      runtimenotifications.Service{Store: app.Store},
+		Executors:          app.Executors,
+		ExecutorConfig:     app.ExecutorConfig,
+		RegistryHealthy:    len(app.RegistryDiagnostics) == 0,
+		RegistryRoot:       filepath.Join(app.RepoRoot, "registry"),
+		ProjectionSurfaces: bootstrap.ServiceOwnedProjectionSurfaces(),
+		BootID:             "boot-test",
+		RuntimeRoot:        root,
+	}, nil)
+
+	var compiledAt string
+	var notes string
+	if err := app.Store.DB().QueryRowContext(context.Background(), `
+		SELECT compiled_at, notes
+		FROM registry_versions
+		ORDER BY compiled_at DESC, id DESC
+		LIMIT 1
+	`).Scan(&compiledAt, &notes); err != nil {
+		t.Fatalf("query registry version error = %v", err)
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, compiledAt)
+	if err != nil {
+		t.Fatalf("compiled_at %q is not RFC3339Nano: %v", compiledAt, err)
+	}
+	if parsed.Before(time.Now().UTC().Add(-healthsvc.DefaultConfig().SourceFreshnessTTL)) {
+		t.Fatalf("compiled_at = %s, want refreshed source freshness", compiledAt)
+	}
+	if notes != "serve.health_loop" {
+		t.Fatalf("notes = %q, want serve.health_loop", notes)
 	}
 }
 

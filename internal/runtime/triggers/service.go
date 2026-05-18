@@ -1006,7 +1006,14 @@ func (service Service) AuditEvents(ctx context.Context, workspaceID string, key 
 	}
 	workspaceID = defaultTriggerString(workspaceID, "default")
 	key = strings.TrimSpace(key)
-	records, err := service.Store.ListEvents(ctx, sqlite.ListEventsParams{})
+	trigger, err := service.Store.GetAutomationTriggerByWorkspaceKey(ctx, workspaceID, key)
+	if err != nil {
+		return nil, err
+	}
+	records, err := service.Store.ListEvents(ctx, sqlite.ListEventsParams{
+		StreamType: runtimeevents.StreamAutomationTrigger,
+		StreamID:   &trigger.ID,
+	})
 	if err != nil {
 		return nil, err
 	}

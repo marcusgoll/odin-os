@@ -154,6 +154,7 @@ func BuildReviewQueue(projection reviewqueue.Projection) ReviewQueueLane {
 		KnowledgeCount:      projection.KnowledgeCount,
 		SkillArtifactCount:  projection.SkillArtifactCount,
 		MemoryProposalCount: projection.MemoryProposalCount,
+		PullRequestCount:    projection.PullRequestCount,
 		RecoveryCount:       projection.RecoveryCount,
 		FailedWorkCount:     projection.FailedWorkCount,
 	}

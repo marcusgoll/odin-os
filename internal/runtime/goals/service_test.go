@@ -2,10 +2,13 @@ package goals
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"odin-os/internal/runtime/delegations"
 	runtimeevents "odin-os/internal/runtime/events"
 	"odin-os/internal/store/sqlite"
 )
@@ -247,6 +250,105 @@ func TestTickStartsApprovedGoalOnceThenBlocksRunningGoalWithoutExecutor(t *testi
 	}
 }
 
+func TestTickStartsApprovedGoalAndDelegatesWhenRunnerAvailable(t *testing.T) {
+	ctx := context.Background()
+	store := openGoalServiceTestStore(t, "tick-approved-with-delegation.db")
+	defer store.Close()
+
+	goal, err := store.CreateGoal(ctx, sqlite.CreateGoalParams{Title: "Delegation lane verification", Source: "mutation"})
+	if err != nil {
+		t.Fatalf("CreateGoal() error = %v", err)
+	}
+	for _, status := range []sqlite.GoalStatus{sqlite.GoalStatusPlanned, sqlite.GoalStatusApprovedForExecution} {
+		if _, err := store.TransitionGoal(ctx, sqlite.TransitionGoalParams{GoalID: goal.ID, Status: status}); err != nil {
+			t.Fatalf("TransitionGoal(%s) error = %v", status, err)
+		}
+	}
+
+	fakeDelegation := &fakeRunAgent{}
+	service := NewService(store)
+	service.Delegations = fakeDelegation
+
+	result, err := service.Tick(ctx)
+	if err != nil {
+		t.Fatalf("Tick() error = %v", err)
+	}
+	if result.Observed != 1 || result.Started != 1 || result.Blocked != 0 {
+		t.Fatalf("tick result = %+v, want started approved goal delegated", result)
+	}
+	if len(result.Results) != 1 || result.Results[0].Reason != TickReasonDelegationRequested {
+		t.Fatalf("tick result payload = %+v, want delegation_requested reason", result.Results)
+	}
+	if fakeDelegation.calls != 1 {
+		t.Fatalf("fakeDelegation.calls = %d, want 1", fakeDelegation.calls)
+	}
+	if fakeDelegation.lastInput.AgentKey != "portal-delivery-agent" {
+		t.Fatalf("run agent key = %q, want portal-delivery-agent", fakeDelegation.lastInput.AgentKey)
+	}
+	if got, want := fakeDelegation.lastInput.Intent, "mutation"; got != want {
+		t.Fatalf("run intent = %q, want %q", got, want)
+	}
+	if fakeDelegation.lastInput.Inputs["portal_track"] != "goal" {
+		t.Fatalf("portal_track input = %q, want goal", fakeDelegation.lastInput.Inputs["portal_track"])
+	}
+	afterStart, err := store.GetGoal(ctx, goal.ID)
+	if err != nil {
+		t.Fatalf("GetGoal() error = %v", err)
+	}
+	if afterStart.Status != sqlite.GoalStatusRunning {
+		t.Fatalf("persisted.Status = %q, want running", afterStart.Status)
+	}
+}
+
+func TestTickBlocksGoalWhenDelegationFails(t *testing.T) {
+	ctx := context.Background()
+	store := openGoalServiceTestStore(t, "tick-delegation-fails.db")
+	defer store.Close()
+
+	goal, err := store.CreateGoal(ctx, sqlite.CreateGoalParams{Title: "Delegation failure path"})
+	if err != nil {
+		t.Fatalf("CreateGoal() error = %v", err)
+	}
+	for _, status := range []sqlite.GoalStatus{sqlite.GoalStatusPlanned, sqlite.GoalStatusApprovedForExecution} {
+		if _, err := store.TransitionGoal(ctx, sqlite.TransitionGoalParams{GoalID: goal.ID, Status: status}); err != nil {
+			t.Fatalf("TransitionGoal(%s) error = %v", status, err)
+		}
+	}
+
+	fakeDelegation := &fakeRunAgent{
+		resultErr: errors.New("delegation execution rejected"),
+	}
+	service := NewService(store)
+	service.Delegations = fakeDelegation
+
+	result, err := service.Tick(ctx)
+	if err != nil {
+		t.Fatalf("Tick() error = %v", err)
+	}
+	if result.Observed != 1 || result.Started != 0 || result.Blocked != 1 {
+		t.Fatalf("tick result = %+v, want delegation failure blocked", result)
+	}
+	if len(result.Results) != 1 || result.Results[0].Action != TickActionBlocked || result.Results[0].Reason != TickReasonDelegationFailed {
+		t.Fatalf("result payload = %+v, want blocked delegation_failed", result.Results)
+	}
+
+	goalState, err := store.GetGoal(ctx, goal.ID)
+	if err != nil {
+		t.Fatalf("GetGoal() error = %v", err)
+	}
+	if goalState.Status != sqlite.GoalStatusBlocked {
+		t.Fatalf("goal.Status = %q, want blocked", goalState.Status)
+	}
+	activeRun, err := store.GetActiveGoalRunByGoalID(ctx, goal.ID)
+	if err == nil {
+		if activeRun.Status != sqlite.GoalRunStatusFailed {
+			t.Fatalf("activeRun.Status = %q, want failed", activeRun.Status)
+		}
+	} else if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetActiveGoalRunByGoalID() error = %v", err)
+	}
+}
+
 func TestTickRespectsFutureNextWakeAt(t *testing.T) {
 	ctx := context.Background()
 	store := openGoalServiceTestStore(t, "tick-next-wake.db")
@@ -371,4 +473,16 @@ func countGoalRuntimeEvents(t *testing.T, store *sqlite.Store) map[runtimeevents
 		}
 	}
 	return counts
+}
+
+type fakeRunAgent struct {
+	resultErr error
+	calls     int
+	lastInput delegations.RunInput
+}
+
+func (service *fakeRunAgent) RunAgent(ctx context.Context, input delegations.RunInput) (sqlite.Task, *sqlite.Run, delegations.RunResult, error) {
+	service.calls++
+	service.lastInput = input
+	return sqlite.Task{}, nil, delegations.RunResult{}, service.resultErr
 }

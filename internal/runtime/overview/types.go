@@ -102,6 +102,7 @@ type ReviewQueueLane struct {
 	KnowledgeCount      int    `json:"knowledge_count"`
 	SkillArtifactCount  int    `json:"skill_artifact_count"`
 	MemoryProposalCount int    `json:"memory_proposal_count"`
+	PullRequestCount    int    `json:"pull_request_count"`
 	RecoveryCount       int    `json:"recovery_count"`
 	FailedWorkCount     int    `json:"failed_work_count"`
 }

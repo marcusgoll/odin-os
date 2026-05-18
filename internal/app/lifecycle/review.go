@@ -522,6 +522,11 @@ func runReviewActSource(ctx context.Context, app bootstrap.App, ref reviewQueueR
 			return fmt.Errorf("design artifact action must be one of accept, reject, archive")
 		}
 		return runDesignArtifactReview(ctx, app, action, idRef, jsonOutput, stdout)
+	case "pull-request":
+		if !oneOf(action, "accept", "reject", "archive") {
+			return fmt.Errorf("pull request action must be one of accept, reject, archive")
+		}
+		return runPullRequestReview(ctx, app, ref.ID, action, dryRun, jsonOutput, stdout)
 	case "context-pack":
 		if dryRun {
 			return fmt.Errorf("--dry-run is only supported for failed-work follow-up review actions")
@@ -609,6 +614,10 @@ func reviewActionPreflight(ctx context.Context, app bootstrap.App, ref reviewQue
 		if !oneOf(action, "accept", "reject", "archive") {
 			return reviewActionReceipt{}, fmt.Errorf("skill artifact action must be one of accept, reject, archive")
 		}
+	case "pull-request":
+		if !oneOf(action, "accept", "reject", "archive") {
+			return reviewActionReceipt{}, fmt.Errorf("pull request action must be one of accept, reject, archive")
+		}
 	case "context-pack":
 		if !oneOf(action, "accept", "reject", "archive") {
 			return reviewActionReceipt{}, fmt.Errorf("context pack action must be one of accept, reject, archive")
@@ -659,6 +668,8 @@ func reviewSourceTypeForKind(kind string) string {
 		return "skill_artifact"
 	case "context-pack":
 		return "context_pack"
+	case "pull-request":
+		return "pull_request"
 	case "failed-work":
 		return "failed_work"
 	case "memory-proposal":
@@ -683,6 +694,8 @@ func reviewActionMutationScope(kind string, action string) string {
 		if action == "retry" {
 			return "execution_resuming"
 		}
+		return "review_state"
+	case "pull-request":
 		return "review_state"
 	case "goal-blocker", "recovery":
 		return "unsupported"
@@ -749,6 +762,8 @@ func reviewActionAuditEvent(kind string, action string) string {
 		return "skill.artifact_reviewed"
 	case "context-pack":
 		return "context_pack.reviewed"
+	case "pull-request":
+		return "pull_request.review_" + action
 	case "intake-goal", "goal", "goal-approval":
 		return "review.approved"
 	case "failed-work":
@@ -767,6 +782,8 @@ func reviewActionNextStep(kind string, action string) string {
 			return "inspect linked work item and latest run attempt"
 		}
 		return "inspect linked work item for denied approval state"
+	case "pull-request":
+		return "inspect pull request handoff and review outcomes"
 	case "failed-work":
 		return "inspect failed work item and retry/follow-up evidence"
 	case "memory-proposal":
@@ -1228,6 +1245,20 @@ func reviewQueueDetail(ctx context.Context, app bootstrap.App, ref reviewQueueRe
 		}
 		entry := reviewEntryFromContextPackProposal(proposal)
 		return entry, commands.NewKnowledgeContextPackProposalView(proposal), nil
+	case "pull-request":
+		handoff, err := findPullRequestHandoff(ctx, app.Store, ref.ID)
+		if err != nil {
+			return reviewQueueEntry{}, nil, err
+		}
+		entry, err := reviewEntryFromPullRequestHandoff(ctx, app.Store, handoff)
+		if err != nil {
+			return reviewQueueEntry{}, nil, err
+		}
+		detail, err := pullRequestHandoffReviewDetailFromHandoff(ctx, app.Store, handoff)
+		if err != nil {
+			return reviewQueueEntry{}, nil, err
+		}
+		return entry, detail, nil
 	case "failed-work":
 		task, err := app.Store.GetTask(ctx, ref.ID)
 		if err != nil {
@@ -2155,7 +2186,7 @@ func parseReviewQueueRef(queueID string) (reviewQueueRef, error) {
 	queueID = strings.TrimSpace(queueID)
 	parts := strings.SplitN(queueID, ":", 2)
 	if len(parts) != 2 {
-		return reviewQueueRef{}, fmt.Errorf("review queue id must look like intake-goal:<id>, goal:<id>, goal-approval:<id>, goal-blocker:<id>, intake-review:<id>, intake-approval:<id>, approval:<id>, browser-evidence:<id>, design-artifact:<id>, skill-artifact:<id>, context-pack:<id>, failed-work:<id>, recovery:<id>, or memory-proposal:<id>")
+		return reviewQueueRef{}, fmt.Errorf("review queue id must look like intake-goal:<id>, goal:<id>, goal-approval:<id>, goal-blocker:<id>, intake-review:<id>, intake-approval:<id>, approval:<id>, browser-evidence:<id>, design-artifact:<id>, skill-artifact:<id>, context-pack:<id>, pull-request:<id>, failed-work:<id>, recovery:<id>, or memory-proposal:<id>")
 	}
 	kind := strings.ToLower(strings.TrimSpace(parts[0]))
 	idRef := strings.TrimSpace(parts[1])
@@ -2180,6 +2211,8 @@ func parseReviewQueueRef(queueID string) (reviewQueueRef, error) {
 		idRef = strings.TrimPrefix(idRef, "task-")
 	case "memory-proposal":
 		idRef = strings.TrimPrefix(idRef, "memory-proposal-")
+	case "pull-request":
+		idRef = strings.TrimPrefix(idRef, "pull-request-")
 	case "recovery":
 		idRef = strings.TrimPrefix(idRef, "incident-")
 	default:

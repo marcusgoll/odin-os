@@ -39,6 +39,7 @@ func TestBuiltinDefinitionsExposeCanonicalBrowserToolsAndHiddenHuginnAliases(t *
 		{canonical: "browser_visual_audit", alias: "huginn_visual_audit"},
 		{canonical: "browser_x_post_visible_evidence", alias: "huginn_x_post_visible_evidence"},
 		{canonical: "browser_x_post_publish", alias: "huginn_x_post_publish"},
+		{canonical: "browser_x_profile_bio_update", alias: "huginn_x_profile_bio_update"},
 		{canonical: "browser_x_weekly_evidence_bundle", alias: "huginn_x_weekly_evidence_bundle"},
 	}
 
@@ -159,6 +160,10 @@ cat >"$ODIN_DRIVER_REQUEST_PATH"
 	t.Setenv("ODIN_HUGINN_X_PUBLISH_DRIVER", writeFixtureDriver(t, `#!/usr/bin/env bash
 cat >"$ODIN_DRIVER_REQUEST_PATH"
 printf '{"status":"completed","tool_key":"browser_x_post_publish","summary":"Published approved X post through Browser Control.","artifacts":{"publish_url":"https://x.com/marcus/status/999999999","final_url":"https://x.com/marcus/status/999999999","label":"social-outcome-2","title":"X","screenshot_path":"/tmp/marcus-native-post.png","published_at":"2026-04-20T12:34:56Z","posted_text":"Approved X post ready to publish natively."}}'
+`))
+	t.Setenv("ODIN_HUGINN_X_PROFILE_BIO_DRIVER", writeFixtureDriver(t, `#!/usr/bin/env bash
+cat >"$ODIN_DRIVER_REQUEST_PATH"
+printf '{"status":"completed","tool_key":"browser_x_profile_bio_update","summary":"Applied approved X profile bio change and verified it on the X profile page.","artifacts":{"profile_url":"https://x.com/marcusgoll","current_url":"https://x.com/marcusgoll","bio_verified":true,"label":"task-201-x-bio","updated_at":"2026-05-18T00:14:46Z"}}'
 `))
 	t.Setenv("ODIN_DRIVER_REQUEST_PATH", requestPath)
 
@@ -282,6 +287,23 @@ printf '{"status":"completed","tool_key":"browser_x_post_publish","summary":"Pub
 	}
 	if !strings.Contains(err.Error(), "approval_required") {
 		t.Fatalf("browser_x_post_publish reply invoke error = %v, want approval_required", err)
+	}
+
+	xBio := definitions["browser_x_profile_bio_update"]
+	if xBio.Invoke == nil {
+		t.Fatal("browser_x_profile_bio_update invoke = nil, want handler")
+	}
+	xBioResult, err := xBio.Invoke(map[string]string{
+		"bio":                "Airline pilot building Odin OS and practical systems for aviation, family ops, and focused work.",
+		"profile_url":        "https://x.com/marcusgoll",
+		"browser_session_id": "10",
+		"label":              "task-201-x-bio",
+	})
+	if err == nil {
+		t.Fatalf("browser_x_profile_bio_update invoke error = nil, result = %+v, want approval-required refusal", xBioResult)
+	}
+	if !strings.Contains(err.Error(), "approval_required") {
+		t.Fatalf("browser_x_profile_bio_update invoke error = %v, want approval_required", err)
 	}
 }
 

@@ -24,6 +24,7 @@ func TestReviewQueueDefaultSourcesIncludeGovernedDecisionSources(t *testing.T) {
 		"skill_artifact",
 		"context_pack",
 		"memory_proposal",
+		"pull_request",
 		"recovery",
 		"failed_work",
 	}

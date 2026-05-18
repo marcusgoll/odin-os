@@ -401,3 +401,45 @@ func TestRenderSystem(t *testing.T) {
 		t.Fatalf("expanded system missing title: %q", out)
 	}
 }
+
+func TestRenderActiveExecutionFallbackRespectsHeight(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	// Force fallback list mode by using height=2 (tableHeight=1)
+	out := renderActiveExecution(view, 80, 2)
+	lines := strings.Split(out, "\n")
+	// Title + up to tableHeight items = up to 2 lines
+	if len(lines) > 2 {
+		t.Fatalf("expected at most 2 lines, got %d: %q", len(lines), out)
+	}
+}
+
+func TestRenderWorkItemsFallbackRespectsHeight(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderWorkItems(view, 80, 2)
+	lines := strings.Split(out, "\n")
+	if len(lines) > 2 {
+		t.Fatalf("expected at most 2 lines, got %d: %q", len(lines), out)
+	}
+}
+
+func TestRenderInitiativesFallbackRespectsHeight(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderInitiatives(view, 80, 2)
+	lines := strings.Split(out, "\n")
+	if len(lines) > 2 {
+		t.Fatalf("expected at most 2 lines, got %d: %q", len(lines), out)
+	}
+}
+
+func TestRenderCompanionsFallbackRespectsHeight(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderCompanions(view, 80, 2)
+	lines := strings.Split(out, "\n")
+	if len(lines) > 2 {
+		t.Fatalf("expected at most 2 lines, got %d: %q", len(lines), out)
+	}
+}

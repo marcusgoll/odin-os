@@ -84,7 +84,7 @@ func TestHeadlessHealthInvokesJsonDriver(t *testing.T) {
 	}
 }
 
-func TestHeadlessHealthFallsBackToLegacyReadinessCheckForExplicitDriver(t *testing.T) {
+func TestHeadlessHealthRequiresExplicitDriverHealthContract(t *testing.T) {
 	tracePath := filepath.Join(t.TempDir(), "called")
 	driverPath := writeExecutable(t, "legacy-driver.sh", `#!/usr/bin/env bash
 echo called > `+shellQuote(tracePath)+`
@@ -96,11 +96,53 @@ exit 1
 	if err != nil {
 		t.Fatalf("Health() error = %v", err)
 	}
-	if health.Status != contract.HealthStatusHealthy {
-		t.Fatalf("Health().Status = %q, want healthy", health.Status)
+	if health.Status != contract.HealthStatusUnavailable {
+		t.Fatalf("Health().Status = %q, want %q", health.Status, contract.HealthStatusUnavailable)
 	}
 	if _, err := os.Stat(tracePath); err != nil {
 		t.Fatalf("legacy driver probe trace missing: %v", err)
+	}
+}
+
+func TestHeadlessHealthFailsClosedForExplicitDriverProbeErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{
+			name: "failed health command",
+			script: `#!/usr/bin/env bash
+echo "codex CLI is not logged in" >&2
+exit 1
+`,
+			want: "codex CLI is not logged in",
+		},
+		{
+			name: "invalid json",
+			script: `#!/usr/bin/env bash
+printf 'not-json'
+`,
+			want: "invalid JSON",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driverPath := writeExecutable(t, "driver.sh", tt.script)
+			t.Setenv("ODIN_CODEX_DRIVER", driverPath)
+
+			health, err := NewHeadless().Health(context.Background())
+			if err != nil {
+				t.Fatalf("Health() error = %v", err)
+			}
+			if health.Status != contract.HealthStatusUnavailable {
+				t.Fatalf("Health().Status = %q, want %q", health.Status, contract.HealthStatusUnavailable)
+			}
+			if !strings.Contains(health.Details, tt.want) {
+				t.Fatalf("Health().Details = %q, want to contain %q", health.Details, tt.want)
+			}
+		})
 	}
 }
 
@@ -278,6 +320,28 @@ func TestHeadlessRunTaskRejectsEmptyDriverStatus(t *testing.T) {
 	}
 }
 
+func TestHeadlessRunTaskUsesConfiguredRunTimeout(t *testing.T) {
+	driverPath := writeExecutable(t, "slow-driver.sh", `#!/usr/bin/env bash
+sleep 2
+printf '{"status":"completed","output":"late"}'
+`)
+	t.Setenv("ODIN_CODEX_DRIVER", driverPath)
+	t.Setenv("ODIN_CODEX_DRIVER_RUN_TIMEOUT", "1s")
+
+	_, err := NewHeadless().RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+	})
+	if err == nil {
+		t.Fatal("RunTask() error = nil, want timeout")
+	}
+	if !strings.Contains(err.Error(), "codex driver timed out after 1s") {
+		t.Fatalf("RunTask() error = %v, want configured 1s timeout", err)
+	}
+}
+
 func TestHeadlessRunTaskWritesArtifactMetadata(t *testing.T) {
 	t.Setenv("ODIN_CODEX_DRIVER", "")
 
@@ -314,6 +378,39 @@ func TestHeadlessRunTaskWritesArtifactMetadata(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "runtime-smoke") {
 		t.Fatalf("artifact content = %q, want task id runtime-smoke", string(content))
+	}
+}
+
+func TestHeadlessRunTaskBoundsLongArtifactFilename(t *testing.T) {
+	t.Setenv("ODIN_CODEX_DRIVER", "")
+
+	worktreePath := t.TempDir()
+	longID := strings.Repeat("very-long-task-key-", 40)
+	executor := NewHeadlessWithRepoRoot(fixtureRepoRoot())
+	result, err := executor.RunTask(context.Background(), contract.TaskSpec{
+		ID:     longID,
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"project_key":   "alpha",
+			"worktree_path": worktreePath,
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunTask() error = %v", err)
+	}
+
+	artifactPath := result.Metadata["artifact_path"]
+	if artifactPath == "" {
+		t.Fatal("artifact_path empty, want persisted driver artifact")
+	}
+	base := filepath.Base(artifactPath)
+	if len(base) > 180 {
+		t.Fatalf("artifact basename length = %d, want <= 180: %s", len(base), base)
+	}
+	if _, err := os.Stat(artifactPath); err != nil {
+		t.Fatalf("artifact path stat error = %v", err)
 	}
 }
 

@@ -188,7 +188,7 @@ func runDashboard(ctx context.Context, app bootstrap.App, resolved scope.Resolut
 				return err
 			}
 		}
-		_, err = io.WriteString(stdout, RenderDashboard(view, width, height)+"\n")
+		_, err = io.WriteString(stdout, RenderDashboard(view, width, height))
 		return err
 	}
 

@@ -33,6 +33,7 @@ func defaultReviewQueueSources() []reviewQueueSource {
 		skillArtifactReviewQueueSource{},
 		contextPackReviewQueueSource{},
 		memoryProposalReviewQueueSource{},
+		pullRequestReviewQueueSource{},
 		recoveryReviewQueueSource{},
 		failedWorkReviewQueueSource{},
 	}
@@ -322,6 +323,28 @@ func (memoryProposalReviewQueueSource) ListReviewQueueEntries(ctx context.Contex
 			continue
 		}
 		entry, err := reviewEntryFromMemoryProposal(ctx, app.Store, summary)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+type pullRequestReviewQueueSource struct{}
+
+func (pullRequestReviewQueueSource) Name() string {
+	return "pull_request"
+}
+
+func (pullRequestReviewQueueSource) ListReviewQueueEntries(ctx context.Context, app bootstrap.App, _ *reviewQueueSourceState) ([]reviewQueueEntry, error) {
+	handoffs, err := app.Store.ListPullRequestHandoffs(ctx, sqlite.ListPullRequestHandoffsParams{})
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]reviewQueueEntry, 0, len(handoffs))
+	for _, handoff := range handoffs {
+		entry, err := reviewEntryFromPullRequestHandoff(ctx, app.Store, handoff)
 		if err != nil {
 			return nil, err
 		}

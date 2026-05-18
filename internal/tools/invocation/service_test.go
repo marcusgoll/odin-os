@@ -376,12 +376,96 @@ printf '{"status":"completed","tool_key":"browser_x_post_publish","summary":"Pub
 	}
 }
 
+func TestServiceExposesApprovedHuginnXProfileBioUpdateResults(t *testing.T) {
+	requestPath := filepath.Join(t.TempDir(), "huginn-x-profile-bio-request.json")
+	script := writeFixtureDriver(t, `#!/usr/bin/env bash
+cat >"$ODIN_DRIVER_REQUEST_PATH"
+printf '{"status":"completed","tool_key":"browser_x_profile_bio_update","summary":"Applied approved X profile bio change and verified it on the X profile page.","artifacts":{"profile_url":"https://x.com/marcusgoll","current_url":"https://x.com/marcusgoll","bio_verified":true,"label":"task-201-x-bio","updated_at":"2026-05-18T00:14:46Z"}}'
+`)
+	t.Setenv("ODIN_HUGINN_X_PROFILE_BIO_DRIVER", script)
+	t.Setenv("ODIN_DRIVER_REQUEST_PATH", requestPath)
+
+	service := Service{ApprovedExternalMutation: true}
+	result, err := service.HuginnXProfileBioUpdate(context.Background(), webdriver.XProfileBioRequest{
+		ToolKey: "browser_x_profile_bio_update",
+		Input: webdriver.XProfileBioInput{
+			BioText:          "Airline pilot building Odin OS and practical systems for aviation, family ops, and focused work.",
+			TargetURL:        "https://x.com/settings/profile",
+			ProfileURL:       "https://x.com/marcusgoll",
+			BrowserSessionID: "10",
+			Label:            "task-201-x-bio",
+			TaskID:           "201",
+			RunID:            "1100",
+			ApprovalID:       "6",
+		},
+	})
+	if err != nil {
+		t.Fatalf("HuginnXProfileBioUpdate() error = %v", err)
+	}
+	if result.ToolKey != "browser_x_profile_bio_update" {
+		t.Fatalf("ToolKey = %q, want browser_x_profile_bio_update", result.ToolKey)
+	}
+	if result.Artifacts["profile_url"] != "https://x.com/marcusgoll" {
+		t.Fatalf("Artifacts.profile_url = %#v, want public profile URL", result.Artifacts["profile_url"])
+	}
+	if result.Artifacts["bio_verified"] != true {
+		t.Fatalf("Artifacts.bio_verified = %#v, want true", result.Artifacts["bio_verified"])
+	}
+	if result.RawOutput == "" {
+		t.Fatal("RawOutput = empty, want driver output")
+	}
+	requestBytes, err := os.ReadFile(requestPath)
+	if err != nil {
+		t.Fatalf("ReadFile(requestPath) error = %v", err)
+	}
+	request := string(requestBytes)
+	if !strings.Contains(request, `"bio":"Airline pilot building Odin OS and practical systems for aviation, family ops, and focused work."`) {
+		t.Fatalf("request = %q, want approved bio in driver contract", request)
+	}
+	if strings.Contains(request, "bio_text") {
+		t.Fatalf("request = %q, must not use legacy bio_text field", request)
+	}
+}
+
+func TestServiceBlocksUnapprovedHuginnXProfileBioUpdate(t *testing.T) {
+	requestPath := filepath.Join(t.TempDir(), "huginn-x-profile-bio-request.json")
+	script := writeFixtureDriver(t, `#!/usr/bin/env bash
+cat >"$ODIN_DRIVER_REQUEST_PATH"
+printf '{"status":"completed","tool_key":"browser_x_profile_bio_update","summary":"Updated unapproved X bio."}'
+`)
+	t.Setenv("ODIN_HUGINN_X_PROFILE_BIO_DRIVER", script)
+	t.Setenv("ODIN_DRIVER_REQUEST_PATH", requestPath)
+
+	service := Service{}
+	_, err := service.HuginnXProfileBioUpdate(context.Background(), webdriver.XProfileBioRequest{
+		ToolKey: "browser_x_profile_bio_update",
+		Input: webdriver.XProfileBioInput{
+			BioText: "Unapproved bio must not publish.",
+			Label:   "direct-invocation",
+		},
+	})
+	if err == nil {
+		t.Fatal("HuginnXProfileBioUpdate() error = nil, want approval-required refusal")
+	}
+	coded, ok := err.(interface{ Code() string })
+	if !ok {
+		t.Fatalf("HuginnXProfileBioUpdate() error = %T, want coded approval error", err)
+	}
+	if coded.Code() != "approval_required" {
+		t.Fatalf("HuginnXProfileBioUpdate() code = %q, want approval_required", coded.Code())
+	}
+	if _, statErr := os.Stat(requestPath); !os.IsNotExist(statErr) {
+		t.Fatalf("unapproved bio update driver was invoked; Stat(requestPath) error = %v", statErr)
+	}
+}
+
 func TestServiceFailsClosedWithoutDriverConfig(t *testing.T) {
 	t.Setenv("ODIN_GOOGLE_CALENDAR_DRIVER", "")
 	t.Setenv("ODIN_HUGINN_DRIVER", "")
 	t.Setenv("ODIN_HUGINN_VISUAL_DRIVER", "")
 	t.Setenv("ODIN_HUGINN_X_POST_DRIVER", "")
 	t.Setenv("ODIN_HUGINN_X_PUBLISH_DRIVER", "")
+	t.Setenv("ODIN_HUGINN_X_PROFILE_BIO_DRIVER", "")
 
 	service := Service{}
 	if _, err := service.GoogleCalendarOffDates(context.Background(), caldriver.Request{ToolKey: "google_calendar_off_dates"}); err == nil {
@@ -399,6 +483,9 @@ func TestServiceFailsClosedWithoutDriverConfig(t *testing.T) {
 	approvedMutationService := Service{ApprovedExternalMutation: true}
 	if _, err := approvedMutationService.HuginnXPostPublish(context.Background(), webdriver.XPublishRequest{ToolKey: "browser_x_post_publish"}); err == nil {
 		t.Fatal("HuginnXPostPublish() error = nil, want missing driver config failure")
+	}
+	if _, err := approvedMutationService.HuginnXProfileBioUpdate(context.Background(), webdriver.XProfileBioRequest{ToolKey: "browser_x_profile_bio_update"}); err == nil {
+		t.Fatal("HuginnXProfileBioUpdate() error = nil, want missing driver config failure")
 	}
 }
 

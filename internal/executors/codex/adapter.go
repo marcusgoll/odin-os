@@ -3,7 +3,9 @@ package codex
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,8 +21,10 @@ const executorKey = "codex_headless"
 
 var (
 	healthDriverTimeout = 5 * time.Second
-	runDriverTimeout    = 30 * time.Second
+	runDriverTimeout    = 30 * time.Minute
 )
+
+const maxArtifactFilenameStemLength = 160
 
 type driverRequest struct {
 	Action string            `json:"action"`
@@ -70,19 +74,23 @@ func (headlessExecutor) Class() contract.ExecutorClass {
 
 func (executor headlessExecutor) Health(ctx context.Context) (contract.HealthReport, error) {
 	if driver, ok := explicitDriverPath(); ok {
-		if report, ok := executor.jsonDriverHealth(ctx, driver); ok {
+		report, ok, details := executor.probeJSONDriverHealth(ctx, driver)
+		if ok {
 			return report, nil
 		}
 		if err := validateDriverPath(driver); err != nil {
 			return contract.HealthReport{
 				Status:    contract.HealthStatusUnavailable,
-				Details:   fmt.Sprintf("codex legacy driver is unavailable: %v", err),
+				Details:   fmt.Sprintf("codex driver is unavailable: %v", err),
 				CheckedAt: time.Now().UTC(),
 			}, nil
 		}
+		if details == "" {
+			details = "driver did not return a valid health response"
+		}
 		return contract.HealthReport{
-			Status:    contract.HealthStatusHealthy,
-			Details:   fmt.Sprintf("codex legacy driver ready at %s", driver),
+			Status:    contract.HealthStatusUnavailable,
+			Details:   fmt.Sprintf("codex driver health probe failed: %s", details),
 			CheckedAt: time.Now().UTC(),
 		}, nil
 	}
@@ -209,23 +217,28 @@ func (executor headlessExecutor) runJSONDriver(ctx context.Context, spec contrac
 }
 
 func (executor headlessExecutor) jsonDriverHealth(ctx context.Context, driver string) (contract.HealthReport, bool) {
+	report, ok, _ := executor.probeJSONDriverHealth(ctx, driver)
+	return report, ok
+}
+
+func (executor headlessExecutor) probeJSONDriverHealth(ctx context.Context, driver string) (contract.HealthReport, bool, string) {
 	response, _, err := executor.invokeDriverPath(ctx, driver, driverRequest{
 		Action: "health",
 		Mode:   "headless",
 	})
 	if err != nil {
-		return contract.HealthReport{}, false
+		return contract.HealthReport{}, false, err.Error()
 	}
 
 	status, ok := validateHealthStatus(response.Status)
 	if !ok {
-		return contract.HealthReport{}, false
+		return contract.HealthReport{}, false, fmt.Sprintf("invalid health status %q", response.Status)
 	}
 	return contract.HealthReport{
 		Status:    status,
 		Details:   response.Details,
 		CheckedAt: time.Now().UTC(),
-	}, true
+	}, true, ""
 }
 
 func (executor headlessExecutor) runLegacyDriver(ctx context.Context, driver string, spec contract.TaskSpec) (contract.ExecutionResult, error) {
@@ -238,7 +251,7 @@ func (executor headlessExecutor) runLegacyDriver(ctx context.Context, driver str
 		return contract.ExecutionResult{}, err
 	}
 
-	driverCtx, cancel := context.WithTimeout(ctx, runDriverTimeout)
+	driverCtx, cancel := context.WithTimeout(ctx, configuredRunDriverTimeout())
 	defer cancel()
 
 	cmd := exec.CommandContext(driverCtx, driver)
@@ -249,6 +262,9 @@ func (executor headlessExecutor) runLegacyDriver(ctx context.Context, driver str
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if err != nil {
+		if errors.Is(driverCtx.Err(), context.DeadlineExceeded) {
+			return contract.ExecutionResult{}, fmt.Errorf("codex driver timed out after %s: %w", configuredRunDriverTimeout(), driverCtx.Err())
+		}
 		details := strings.TrimSpace(stderr.String())
 		if details == "" {
 			details = strings.TrimSpace(string(output))
@@ -342,7 +358,19 @@ func driverTimeout(action string) time.Duration {
 	if action == "health" {
 		return healthDriverTimeout
 	}
-	return runDriverTimeout
+	return configuredRunDriverTimeout()
+}
+
+func configuredRunDriverTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("ODIN_CODEX_DRIVER_RUN_TIMEOUT"))
+	if raw == "" {
+		return runDriverTimeout
+	}
+	timeout, err := time.ParseDuration(raw)
+	if err != nil || timeout <= 0 {
+		return runDriverTimeout
+	}
+	return timeout
 }
 
 func (headlessExecutor) ResumeTask(context.Context, contract.TaskHandle, contract.ResumePacket) (contract.ExecutionResult, error) {
@@ -467,6 +495,15 @@ func sanitizeArtifactName(value string) string {
 	result := strings.Trim(builder.String(), "-_")
 	if result == "" {
 		return "codex-headless-run"
+	}
+	if len(result) > maxArtifactFilenameStemLength {
+		sum := sha256.Sum256([]byte(result))
+		suffix := fmt.Sprintf("-%x", sum[:8])
+		prefixLength := maxArtifactFilenameStemLength - len(suffix)
+		if prefixLength < 1 {
+			return strings.Trim(suffix, "-")
+		}
+		result = strings.Trim(result[:prefixLength], "-_") + suffix
 	}
 	return result
 }

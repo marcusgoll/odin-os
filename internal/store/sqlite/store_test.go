@@ -274,6 +274,68 @@ func TestStoreMigrateLifecycleAndReopen(t *testing.T) {
 	}
 }
 
+func TestListEventsCanFilterByRuntimeStream(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "odin.db")
+
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+
+	project, err := store.CreateProject(ctx, CreateProjectParams{
+		Key:           "odin-core",
+		Name:          "Odin Core",
+		Scope:         "odin-core",
+		GitRoot:       "/home/orchestrator/odin-os",
+		DefaultBranch: "main",
+		GitHubRepo:    "example/odin-os",
+		ManifestPath:  "config/projects.yaml",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject() error = %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "stream-filter-task",
+		Title:       "Stream filter task",
+		Status:      "queued",
+		Scope:       "odin-core",
+		RequestedBy: "operator",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	if _, err := store.StartRun(ctx, StartRunParams{
+		TaskID:   task.ID,
+		Executor: "codex",
+		Attempt:  1,
+		Status:   "running",
+	}); err != nil {
+		t.Fatalf("StartRun() error = %v", err)
+	}
+
+	taskEvents, err := store.ListEvents(ctx, ListEventsParams{
+		StreamType: runtimeevents.StreamTask,
+		StreamID:   &task.ID,
+	})
+	if err != nil {
+		t.Fatalf("ListEvents(task stream) error = %v", err)
+	}
+	if len(taskEvents) != 1 {
+		t.Fatalf("task stream events = %d, want only task.created", len(taskEvents))
+	}
+	if taskEvents[0].StreamType != runtimeevents.StreamTask || taskEvents[0].StreamID != task.ID {
+		t.Fatalf("task stream event = %+v, want task stream id %d", taskEvents[0], task.ID)
+	}
+}
+
 func TestUpdateTaskStatusUpdatesFieldsWhenStatusUnchanged(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, "update-task-status-unchanged.db")

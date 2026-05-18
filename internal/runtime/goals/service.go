@@ -5,13 +5,21 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	cliscope "odin-os/internal/cli/scope"
+	"odin-os/internal/runtime/delegations"
 	"odin-os/internal/store/sqlite"
 )
 
 type Service struct {
-	Store *sqlite.Store
+	Store       *sqlite.Store
+	Delegations RunAgent
+}
+
+type RunAgent interface {
+	RunAgent(context.Context, delegations.RunInput) (sqlite.Task, *sqlite.Run, delegations.RunResult, error)
 }
 
 type GoalRunState struct {
@@ -38,6 +46,8 @@ const (
 	TickReasonActiveRunExists      = "active_goal_run_exists"
 	TickReasonNextWakePending      = "next_wake_pending"
 	TickReasonNoExecutor           = "no_executor"
+	TickReasonDelegationRequested  = "delegation_requested"
+	TickReasonDelegationFailed     = "delegation_failed"
 	TickReasonStatusSkipped        = "status_skipped"
 )
 
@@ -181,7 +191,160 @@ func (service Service) startApprovedGoal(ctx context.Context, goal sqlite.Goal) 
 		return TickGoalResult{}, err
 	}
 	runID := run.ID
-	return service.observe(ctx, goal, TickActionStarted, TickReasonApprovedStarted, updated.Status, &runID)
+	if service.Delegations == nil {
+		return service.observe(ctx, goal, TickActionStarted, TickReasonApprovedStarted, updated.Status, &runID)
+	}
+
+	if err := service.startDelegatedExecution(ctx, goal); err != nil {
+		return service.blockGoalRunForDelegationFailure(ctx, goal, &runID, err)
+	}
+	return service.recordDelegationEvidence(ctx, goal, runID)
+}
+
+func (service Service) startDelegatedExecution(ctx context.Context, goal sqlite.Goal) error {
+	intent := "mutation"
+	if strings.EqualFold(strings.TrimSpace(goal.Source), "read_only") {
+		intent = "read_only"
+	}
+	surface := goalScopeToken(goal.Title)
+	if surface == "" {
+		surface = fmt.Sprintf("goal-%d", goal.ID)
+	}
+	_, _, _, err := service.Delegations.RunAgent(ctx, delegations.RunInput{
+		ResolvedScope: cliscope.Resolve(cliscope.ResolveInput{
+			ExplicitTarget: &cliscope.Target{
+				ProjectKey:    "odin-core",
+				SystemProject: true,
+			},
+		}),
+		AgentKey:    "portal-delivery-agent",
+		RequestedBy: "goal_runner",
+		Intent:      intent,
+		Inputs: map[string]string{
+			"portal_track": "goal",
+			"surface":      surface,
+			"goal":         goalInputLabel(goal),
+			"intent":       intent,
+		},
+	})
+	return err
+}
+
+func (service Service) recordDelegationEvidence(ctx context.Context, goal sqlite.Goal, goalRunID int64) (TickGoalResult, error) {
+	runID := goalRunID
+	if _, err := service.Store.AddGoalEvidence(ctx, sqlite.AddGoalEvidenceParams{
+		GoalID:       goal.ID,
+		GoalRunID:    &runID,
+		EvidenceType: "goal_runner_delegation",
+		Summary:      "goal delegated to automated execution lane",
+		PayloadJSON: fmt.Sprintf(
+			`{"goal_id":%d,"goal_run_id":%d,"agent":"portal-delivery-agent","surface":"%s"}`,
+			goal.ID,
+			goalRunID,
+			goalScopeToken(goal.Title),
+		),
+		CreatedBy: "goal_runner",
+	}); err != nil {
+		return TickGoalResult{}, err
+	}
+	return service.observe(ctx, goal, TickActionStarted, TickReasonDelegationRequested, sqlite.GoalStatusRunning, &runID)
+}
+
+func (service Service) blockGoalRunForDelegationFailure(ctx context.Context, goal sqlite.Goal, goalRunID *int64, delegateErr error) (TickGoalResult, error) {
+	if _, err := service.Store.UpdateGoalRunStatus(ctx, sqlite.UpdateGoalRunStatusParams{
+		GoalRunID: *goalRunID,
+		Status:    sqlite.GoalRunStatusFailed,
+		Summary:   fmt.Sprintf("delegation failed: %s", delegateErr),
+	}); err != nil {
+		return TickGoalResult{}, err
+	}
+	if _, err := service.Store.AddGoalBlocker(ctx, sqlite.AddGoalBlockerParams{
+		GoalID:      goal.ID,
+		Status:      "open",
+		BlockerType: "delegation_failed",
+		Summary:     fmt.Sprintf("goal delegation failed: %s", delegateErr),
+		DetailsJSON: fmt.Sprintf(`{"reason":"delegation_failed","error":%q}`, delegateErr.Error()),
+		CreatedBy:   "goal_runner",
+	}); err != nil {
+		return TickGoalResult{}, err
+	}
+	if _, err := service.Store.AddGoalEvidence(ctx, sqlite.AddGoalEvidenceParams{
+		GoalID:       goal.ID,
+		GoalRunID:    goalRunID,
+		EvidenceType: "goal_runner_delegation",
+		Summary:      "goal delegation failed",
+		PayloadJSON:  fmt.Sprintf(`{"goal_id":%d,"goal_run_id":%d,"reason":"delegation_failed","error":%q}`, goal.ID, derefInt64(goalRunID), delegateErr.Error()),
+		CreatedBy:    "goal_runner",
+	}); err != nil {
+		return TickGoalResult{}, err
+	}
+	updated, err := service.Store.TransitionGoal(ctx, sqlite.TransitionGoalParams{
+		GoalID: goal.ID,
+		Status: sqlite.GoalStatusBlocked,
+		Actor:  "goal_runner",
+		Reason: TickReasonDelegationFailed,
+	})
+	if err != nil {
+		return TickGoalResult{}, err
+	}
+	return TickGoalResult{
+		GoalID:         goal.ID,
+		PreviousStatus: goal.Status,
+		Status:         updated.Status,
+		Action:         TickActionBlocked,
+		Reason:         TickReasonDelegationFailed,
+		GoalRunID:      goalRunID,
+	}, nil
+}
+
+func goalInputLabel(goal sqlite.Goal) string {
+	label := strings.TrimSpace(goal.Title)
+	if label == "" {
+		label = goal.Description
+	}
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return fmt.Sprintf("goal-%d", goal.ID)
+	}
+	return fmt.Sprintf("%d-%s", goal.ID, label)
+}
+
+func goalScopeToken(value string) string {
+	value = strings.TrimSpace(strings.ToLower(value))
+	if value == "" {
+		return "goal"
+	}
+	parts := strings.Fields(value)
+	clean := make([]string, 0, len(parts))
+	for _, part := range parts {
+		builder := strings.Builder{}
+		for _, char := range part {
+			switch {
+			case char >= 'a' && char <= 'z':
+				builder.WriteRune(char)
+			case char >= '0' && char <= '9':
+				builder.WriteRune(char)
+			}
+		}
+		if token := builder.String(); token != "" {
+			clean = append(clean, token)
+		}
+	}
+	if len(clean) == 0 {
+		return "goal"
+	}
+	result := strings.Join(clean, "-")
+	if len(result) > 32 {
+		result = result[:32]
+	}
+	return result
+}
+
+func derefInt64(value *int64) int64 {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 func (service Service) blockRunningGoalWithoutExecutor(ctx context.Context, goal sqlite.Goal) (TickGoalResult, error) {

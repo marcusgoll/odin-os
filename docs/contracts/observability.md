@@ -73,6 +73,7 @@ Task 1 collection defaults are conservative:
 - Resolved incidents do not degrade Odin-OS health.
 - Task 1 always renders the core OS metrics: health score, status, lifecycle phase, and telemetry stale.
 - Task 1 does not perform direct systemd, Docker, package manager, or backup shell probes. Host fact metrics such as backup age, restore-test age, update counts, reboot-required, systemd-failed-unit counts, and critical service/container status render only when a snapshot or later approved collector explicitly populates them.
+- Prometheus alert rules may alert on bad values for optional host fact metrics when those series exist, but they must not page solely because Task 1 optional host fact series are absent.
 
 Prometheus, Loki, Grafana, and the Odin TUI are telemetry consumers or backends. They do not become canonical Odin runtime authorities. Stale or missing telemetry must render as `unknown`, not healthy.
 

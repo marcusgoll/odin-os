@@ -151,6 +151,21 @@ func (service Service) HuginnXPostPublish(ctx context.Context, request webdriver
 	return browserResultFromResponse(response.ToolKey, response.Summary, response.Artifacts, response)
 }
 
+func (service Service) HuginnXProfileBioUpdate(ctx context.Context, request webdriver.XProfileBioRequest) (BrowserResult, error) {
+	if !service.ApprovedExternalMutation {
+		return BrowserResult{}, policy.NewService(nil).AuthorizeApproval(ctx, policy.ApprovalRequest{
+			Subject:  `tool "browser_x_profile_bio_update"`,
+			Required: true,
+			Reason:   "public X profile mutation requires an approved social_outcome",
+		})
+	}
+	response, err := webdriver.NewXProfileBioDriver().Invoke(ctx, request)
+	if err != nil {
+		return BrowserResult{}, err
+	}
+	return browserResultFromResponse(response.ToolKey, response.Summary, response.Artifacts, response)
+}
+
 func (service Service) BrowserHuman(ctx context.Context, request browserhuman.Request) (BrowserResult, error) {
 	driver := service.Driver.WithDefaults()
 

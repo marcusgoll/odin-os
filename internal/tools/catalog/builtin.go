@@ -385,6 +385,85 @@ func BuiltinDefinitions() map[string]ToolDefinition {
 			},
 		},
 		{
+			Key:              "browser_x_profile_bio_update",
+			CanonicalKey:     "browser_x_profile_bio_update",
+			Aliases:          []string{"huginn_x_profile_bio_update"},
+			Title:            "Browser X Profile Bio Update",
+			Summary:          "Updates the operator's X profile bio through Browser Control and verifies the approved bio on the public profile page.",
+			Scopes:           []string{"global", "project", "odin-core"},
+			Tags:             []string{"browser", "x", "social", "live"},
+			CostHint:         CostHintMedium,
+			BudgetCost:       3,
+			SourceRef:        "builtin://browser_x_profile_bio_update",
+			RequiresApproval: true,
+			ApprovalReason:   "public X profile mutation requires an approved social_outcome",
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"bio":                map[string]any{"type": "string"},
+					"target_url":         map[string]any{"type": "string"},
+					"profile_url":        map[string]any{"type": "string"},
+					"label":              map[string]any{"type": "string"},
+					"browser_session_id": map[string]any{"type": "string"},
+					"task_id":            map[string]any{"type": "string"},
+					"run_id":             map[string]any{"type": "string"},
+					"approval_id":        map[string]any{"type": "string"},
+					"screenshot_path":    map[string]any{"type": "string"},
+					"wait_ms":            map[string]any{"type": "string"},
+					"headless":           map[string]any{"type": "string"},
+				},
+				"required": []string{"bio"},
+			},
+			Invoke: func(input map[string]string) (StructuredResult, error) {
+				bio, err := requiredString(input, "bio")
+				if err != nil {
+					return StructuredResult{}, err
+				}
+
+				result, err := invocation.Service{}.HuginnXProfileBioUpdate(context.Background(), webdriver.XProfileBioRequest{
+					ToolKey: "browser_x_profile_bio_update",
+					Input: webdriver.XProfileBioInput{
+						BioText:          bio,
+						TargetURL:        defaultString(input["target_url"], "https://x.com/settings/profile"),
+						ProfileURL:       input["profile_url"],
+						Label:            defaultString(input["label"], "x-profile-bio-update"),
+						BrowserSessionID: input["browser_session_id"],
+						TaskID:           input["task_id"],
+						RunID:            input["run_id"],
+						ApprovalID:       input["approval_id"],
+						ScreenshotPath:   input["screenshot_path"],
+						WaitMS:           defaultString(input["wait_ms"], "4000"),
+						Headless:         defaultString(input["headless"], "false"),
+					},
+				})
+				if err != nil {
+					return StructuredResult{}, err
+				}
+
+				return StructuredResult{
+					CapabilityKey: "browser_x_profile_bio_update",
+					Summary:       result.Summary,
+					Artifacts: []string{
+						"profile_url=" + stringValue(result.Artifacts, "profile_url"),
+						"current_url=" + stringValue(result.Artifacts, "current_url"),
+						"bio_verified=" + stringValue(result.Artifacts, "bio_verified"),
+						"label=" + stringValue(result.Artifacts, "label"),
+						"updated_at=" + stringValue(result.Artifacts, "updated_at"),
+					},
+					KeyFacts: map[string]string{
+						"profile_url":  stringValue(result.Artifacts, "profile_url"),
+						"current_url":  stringValue(result.Artifacts, "current_url"),
+						"bio_verified": stringValue(result.Artifacts, "bio_verified"),
+						"label":        stringValue(result.Artifacts, "label"),
+						"updated_at":   stringValue(result.Artifacts, "updated_at"),
+					},
+					FollowOnOptions: []string{"review public X profile evidence"},
+					RawRef:          "builtin://browser_x_profile_bio_update/result",
+					RawOutput:       result.RawOutput,
+				}, nil
+			},
+		},
+		{
 			Key:          "browser_x_weekly_evidence_bundle",
 			CanonicalKey: "browser_x_weekly_evidence_bundle",
 			Aliases:      []string{"huginn_x_weekly_evidence_bundle"},

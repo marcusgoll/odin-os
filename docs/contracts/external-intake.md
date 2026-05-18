@@ -1,6 +1,65 @@
 # External Intake Contract
 
-`odin-os` accepts normalized external task intake through `odin intake enqueue`.
+`odin-os` accepts external signals through Odin-owned intake surfaces. External
+adapters normalize source facts, but Odin owns persistence, dedupe identity,
+review, approval, promotion, and execution.
+
+## n8n Raw Webhook Intake
+
+Use `POST /webhooks/n8n/intake` for n8n-originated alerts, webhooks, and other
+untrusted external signals that should be visible in the Intake Inbox before any
+work is created.
+
+Authentication:
+
+- Set `ODIN_N8N_WEBHOOK_TOKEN` on the Odin service host.
+- Send either `X-Odin-N8N-Token: <token>` or
+  `Authorization: Bearer <token>` from n8n.
+- Do not reuse `ODIN_ADMIN_TOKEN` for this path.
+
+Request shape:
+
+```json
+{
+  "schema_version": 1,
+  "source": "n8n",
+  "type": "alert",
+  "project_key": "odin-os",
+  "title": "Odin alert exporter absent",
+  "external_object_id": "alertmanager:odin:exporter_absent",
+  "requested_by": "n8n",
+  "workflow_id": "wf-odin-alerts",
+  "workflow_name": "Odin Alerts",
+  "execution_id": "exec-42",
+  "payload": {}
+}
+```
+
+Field rules:
+
+- `source` defaults to `n8n` and must be `n8n` when provided.
+- `type` or `event_kind` is required and names the normalized signal class,
+  such as `alert`, `webhook`, `ci_failure`, or `deploy_failure`.
+- `title` or `subject` is required and becomes the Intake Item subject.
+- `project_key` is optional and scopes the raw item when n8n already knows the
+  managed project.
+- `external_object_id`, `action_key`, `dedup_key`, or `execution_id` may provide
+  upstream identity facts, but Odin computes and stores the final
+  `odin-intake:*` dedupe key.
+- `payload` defaults to `{}` and must be a JSON object when supplied.
+
+The response contains the created Intake Item metadata and does not echo the raw
+payload. Odin stores the payload under `source_facts_json` with
+`payload_policy=stored_in_source_facts_json`, appends `intake.item_created`, and
+does not create a Work Item, task intake row, Run Attempt, approval, dispatch, or
+external mutation at webhook ingress.
+
+## Normalized Task Intake Compatibility
+
+`odin-os` also accepts normalized external task intake through
+`odin intake enqueue`. This is the older compatibility path for already-triaged
+workflows that intentionally create task-linked intake under the running Odin
+service.
 
 The normalized payload shape is:
 
