@@ -12,6 +12,13 @@ This contract defines how Odin OS may use bounded specialist labor behind durabl
 
 Companions remain durable control-plane roles. A swarm is an ephemeral supervised execution pattern attached to one parent work item, not a new durable product object.
 
+`odin work orchestrate` is the operator-facing work-execution surface for
+planner, executor, and reviewer flows. It may reuse companion delegation and
+swarm machinery, but it remains thin over existing Work Item, Run Attempt,
+delegation, approval, artifact, and projection authority. `odin work orchestrate
+plan` must not launch hidden child work, and there is no parallel orchestration
+engine under this contract.
+
 ## Authority model
 
 - Odin owns workspace, initiative, companion, policy, memory, task, run, approval, and projection state.
@@ -109,6 +116,7 @@ Swarm state must remain visible through existing Odin surfaces rather than a sec
 
 - `odin status --json`
 - `odin agenda --json`
+- `odin work orchestrate status --task <id|key> --json`
 - `odin companion ...` read surfaces
 - existing runtime projections and approvals
 

@@ -61,6 +61,11 @@ The first slice should make the workflow visible and governable through Odin. It
 
 Add `odin work orchestrate` as a thin operator-facing product flow over existing Odin runtime authority.
 
+This means `odin work orchestrate plan` is an operator entrypoint for creating a
+reviewable parent Work Item and plan artifact, not a new runtime authority.
+There is no parallel orchestration engine; orchestration truth remains in Work
+Items, Run Attempts, delegations, approvals, artifacts, events, and projections.
+
 The command family should compile orchestration into the current substrate:
 
 - parent Work Item
@@ -207,7 +212,7 @@ The parent Work Item can become shipping-ready only when:
 - required approvals are resolved
 - aggregation completes without `swarm_results_pending`, `swarm_review_gate_pending_verifier`, `swarm_unresolved_risks`, or budget exhaustion
 
-Shipping-ready is a projection over evidence. It is not a new primary Work Item status.
+shipping-ready is a projection over evidence. It is not a new primary Work Item status.
 
 ## Reused Components
 
