@@ -88,6 +88,35 @@ unavailable for `doctor`, `status`, `/readyz`, and dispatch readiness.
 Legacy run-only drivers may still be used by explicit manual run paths while
 compatibility remains, but they must not make the live worker lane healthy.
 
+## Sandbox execution boundary
+
+Executor evidence is the operator-readable handoff between Odin admission,
+worktree leasing, and the concrete executor adapter. For mutating managed
+project runs, Odin records sandbox metadata in the `executor_evidence`
+artifact details before adapter execution:
+
+- `requires_isolated_worktree=true`
+- `sandbox_mode=workspace-write`
+- `production_access=none`
+- `worktree_lease_id`
+- `worktree_lease_mode=mutable`
+- `repo_root`
+- `worktree_path`
+- `branch_name`
+
+Codex and Sandcastle adapters must fail closed before driver launch when
+`requires_isolated_worktree=true` and the evidence is missing or unsafe. The
+required checks are:
+
+- `worktree_path` and `repo_root` are both non-empty
+- `worktree_path` canonicalizes to a path distinct from `repo_root`
+- `sandbox_mode` is not `danger-full-access`
+- `production_access=none`
+
+When these checks pass, harness-driver subprocesses run with their working
+directory set to `worktree_path`. They must not fall back to the canonical repo
+root for isolated mutating execution.
+
 ## Worker environment allowlist
 
 Worker and harness-driver subprocesses must build their environment through
