@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -196,4 +197,255 @@ func truncateWidth(text string, width int) string {
 		return string(runes[:width-3]) + "..."
 	}
 	return text
+}
+
+func renderRecentWork(view overview.View, width, height int) string {
+	totalEvents := len(view.Observability.ActivityLog) + len(view.SkillActivity.Recent) + len(view.IntakeInbox.Items)
+
+	if height == 1 {
+		return dimStyle().Render(fmt.Sprintf("Recent: %d events", totalEvents))
+	}
+
+	var lines []string
+	lines = append(lines, titleStyle().Render("Recent Work"))
+
+	type event struct {
+		timestamp string
+		line      string
+		tag       string
+	}
+
+	var events []event
+	for _, e := range view.Observability.ActivityLog {
+		events = append(events, event{timestamp: e.OccurredAt, line: e.Summary, tag: "activity"})
+	}
+	for _, e := range view.SkillActivity.Recent {
+		events = append(events, event{timestamp: e.OccurredAt, line: fmt.Sprintf("skill=%s operation=%s outcome=%s", e.SkillKey, e.Operation, e.Outcome), tag: "skill"})
+	}
+	for _, e := range view.IntakeInbox.Items {
+		events = append(events, event{timestamp: e.CreatedAt, line: fmt.Sprintf("intake=%s source=%s type=%s work_item=%s", e.DedupKey, e.Source, e.IntakeType, e.WorkItemKey), tag: "intake"})
+	}
+
+	sort.Slice(events, func(i, j int) bool {
+		return events[i].timestamp > events[j].timestamp
+	})
+
+	maxItems := height - 1
+	for i, e := range events {
+		if i >= maxItems {
+			break
+		}
+		ts := e.timestamp
+		if len(ts) > 16 {
+			ts = ts[:16]
+		}
+		tagBadge := badgeStyle(colorGray).Render(e.tag)
+		line := dimStyle().Render(ts) + " " + truncateWidth(e.line, width-len(ts)-len(e.tag)-4) + " " + tagBadge
+		lines = append(lines, line)
+	}
+
+	if len(events) == 0 {
+		lines = append(lines, dimStyle().Render("none"))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func renderWorkItems(view overview.View, width, height int) string {
+	openCount := len(view.WorkItems)
+
+	if height == 1 {
+		return dimStyle().Render(fmt.Sprintf("Work Items: %d open", openCount))
+	}
+
+	var lines []string
+	lines = append(lines, titleStyle().Render("Work Items"))
+
+	tableHeight := height - 1
+	if tableHeight < 4 {
+		for _, item := range view.WorkItems {
+			lines = append(lines, fmt.Sprintf("%s %s", item.WorkItemKey, item.Status))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	maxRows := tableHeight - 3
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	var rows [][]string
+	for _, item := range view.WorkItems {
+		if len(rows) >= maxRows {
+			break
+		}
+		companion := "-"
+		if item.CompanionKey != nil {
+			companion = *item.CompanionKey
+		}
+		status := badgeForStatus(item.Status)
+		runStatus := badgeForStatus(item.CurrentRunStatus)
+		rows = append(rows, []string{
+			item.WorkItemKey,
+			truncateWidth(item.Title, 24),
+			status,
+			companion,
+			runStatus,
+		})
+	}
+
+	if len(rows) == 0 {
+		lines = append(lines, dimStyle().Render("none"))
+		return strings.Join(lines, "\n")
+	}
+
+	t := table.New().
+		Border(lipgloss.NormalBorder()).
+		BorderStyle(lipgloss.NewStyle().Foreground(colorBorder)).
+		Headers("KEY", "TITLE", "STATUS", "COMPANION", "RUN").
+		Rows(rows...).
+		Width(width).
+		StyleFunc(func(row, col int) lipgloss.Style {
+			if row == table.HeaderRow {
+				return lipgloss.NewStyle().Bold(true).Foreground(colorHeader)
+			}
+			if row%2 == 0 {
+				return lipgloss.NewStyle().Background(colorZebra)
+			}
+			return lipgloss.NewStyle()
+		})
+
+	lines = append(lines, t.Render())
+	return strings.Join(lines, "\n")
+}
+
+func renderInitiatives(view overview.View, width, height int) string {
+	count := len(view.Initiatives)
+
+	if height == 1 {
+		return dimStyle().Render(fmt.Sprintf("Initiatives: %d active", count))
+	}
+
+	var lines []string
+	lines = append(lines, titleStyle().Render("Initiatives"))
+
+	tableHeight := height - 1
+	if tableHeight < 4 {
+		for _, init := range view.Initiatives {
+			lines = append(lines, fmt.Sprintf("%s %s", init.InitiativeKey, init.Status))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	maxRows := tableHeight - 3
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	var rows [][]string
+	for _, init := range view.Initiatives {
+		if len(rows) >= maxRows {
+			break
+		}
+		owner := "-"
+		if init.OwnerCompanionKey != nil {
+			owner = *init.OwnerCompanionKey
+		}
+		rows = append(rows, []string{
+			init.InitiativeKey,
+			truncateWidth(init.Title, 24),
+			badgeForStatus(init.Status),
+			owner,
+			fmt.Sprintf("%d", init.OpenWorkItemCount),
+			fmt.Sprintf("%d", init.ActiveRunCount),
+			fmt.Sprintf("%d", init.PendingApprovalCount),
+		})
+	}
+
+	if len(rows) == 0 {
+		lines = append(lines, dimStyle().Render("none"))
+		return strings.Join(lines, "\n")
+	}
+
+	t := table.New().
+		Border(lipgloss.NormalBorder()).
+		BorderStyle(lipgloss.NewStyle().Foreground(colorBorder)).
+		Headers("KEY", "TITLE", "STATUS", "OWNER", "OPEN", "RUNS", "APPR").
+		Rows(rows...).
+		Width(width).
+		StyleFunc(func(row, col int) lipgloss.Style {
+			if row == table.HeaderRow {
+				return lipgloss.NewStyle().Bold(true).Foreground(colorHeader)
+			}
+			if row%2 == 0 {
+				return lipgloss.NewStyle().Background(colorZebra)
+			}
+			return lipgloss.NewStyle()
+		})
+
+	lines = append(lines, t.Render())
+	return strings.Join(lines, "\n")
+}
+
+func renderCompanions(view overview.View, width, height int) string {
+	count := len(view.Companions.Items)
+
+	if height == 1 {
+		return dimStyle().Render(fmt.Sprintf("Companions: %d active", count))
+	}
+
+	var lines []string
+	lines = append(lines, titleStyle().Render("Companions"))
+
+	tableHeight := height - 1
+	if tableHeight < 4 {
+		for _, c := range view.Companions.Items {
+			lines = append(lines, fmt.Sprintf("%s %s", c.CompanionKey, c.Status))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	maxRows := tableHeight - 3
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	var rows [][]string
+	for _, c := range view.Companions.Items {
+		if len(rows) >= maxRows {
+			break
+		}
+		rows = append(rows, []string{
+			c.CompanionKey,
+			truncateWidth(c.Title, 24),
+			c.Kind,
+			fmt.Sprintf("%d", c.OpenWorkItemCount),
+			fmt.Sprintf("%d", c.ActiveRunCount),
+			fmt.Sprintf("%d", c.BlockedWorkItemCount),
+		})
+	}
+
+	if len(rows) == 0 {
+		lines = append(lines, dimStyle().Render("none"))
+		return strings.Join(lines, "\n")
+	}
+
+	t := table.New().
+		Border(lipgloss.NormalBorder()).
+		BorderStyle(lipgloss.NewStyle().Foreground(colorBorder)).
+		Headers("KEY", "TITLE", "KIND", "OPEN", "RUNS", "BLOCKED").
+		Rows(rows...).
+		Width(width).
+		StyleFunc(func(row, col int) lipgloss.Style {
+			if row == table.HeaderRow {
+				return lipgloss.NewStyle().Bold(true).Foreground(colorHeader)
+			}
+			if row%2 == 0 {
+				return lipgloss.NewStyle().Background(colorZebra)
+			}
+			return lipgloss.NewStyle()
+		})
+
+	lines = append(lines, t.Render())
+	return strings.Join(lines, "\n")
 }

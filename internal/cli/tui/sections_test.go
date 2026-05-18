@@ -330,3 +330,48 @@ func sampleOverview() overview.View {
 		},
 	}
 }
+
+func TestRenderRecentWorkMergedFeed(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderRecentWork(view, 80, 5)
+	if !strings.Contains(out, "Recent Work") {
+		t.Fatalf("missing title: %q", out)
+	}
+}
+
+func TestRenderWorkItemsTable(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderWorkItems(view, 80, 5)
+	if !strings.Contains(out, "Work Items") {
+		t.Fatalf("missing title: %q", out)
+	}
+	if !strings.Contains(out, "alpha-task") {
+		t.Fatalf("missing work item: %q", out)
+	}
+}
+
+func TestRenderInitiativesTable(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderInitiatives(view, 80, 5)
+	if !strings.Contains(out, "Initiatives") {
+		t.Fatalf("missing title: %q", out)
+	}
+	if !strings.Contains(out, "alpha") {
+		t.Fatalf("missing initiative: %q", out)
+	}
+}
+
+func TestRenderCompanionsTable(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderCompanions(view, 80, 5)
+	if !strings.Contains(out, "Companions") {
+		t.Fatalf("missing title: %q", out)
+	}
+	if !strings.Contains(out, "primary") {
+		t.Fatalf("missing companion: %q", out)
+	}
+}
