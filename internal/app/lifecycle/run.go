@@ -689,6 +689,13 @@ func (provider tuiModelProvider) EnrichModel(ctx context.Context, model *tui.Mod
 		model.ActiveRuns = len(activeRuns)
 	}
 	for _, run := range activeRuns {
+		model.LiveExecution = append(model.LiveExecution, tui.SnapshotRow{
+			ID:       fmt.Sprintf("run:%d", run.RunID),
+			Label:    fmt.Sprintf("Run %d", run.RunID),
+			Summary:  fmt.Sprintf("%s attempt %d is %s on %s", run.TaskKey, run.Attempt, run.Status, run.Executor),
+			Severity: run.Status,
+			Command:  fmt.Sprintf("odin runs show %d", run.RunID),
+		})
 		model.Agents = append(model.Agents, tui.AgentRow{
 			Name:    firstNonEmpty(run.Executor, fmt.Sprintf("run-%d", run.RunID)),
 			Task:    firstNonEmpty(run.TaskKey, fmt.Sprintf("task-%d", run.TaskID)),
@@ -835,6 +842,14 @@ func (provider tuiModelProvider) EnrichModel(ctx context.Context, model *tui.Mod
 			break
 		}
 	}
+	eventLogs, err := listTUILogEntries(ctx, provider.app.Store)
+	if err != nil {
+		return err
+	}
+	if len(eventLogs) > 0 {
+		model.Logs = eventLogs
+		model.LogsUnavailable = ""
+	}
 	return nil
 }
 
@@ -896,6 +911,89 @@ func listTUIFlowRows(ctx context.Context, db *sql.DB) ([]tui.FlowRow, error) {
 		return rows[:6], nil
 	}
 	return rows, nil
+}
+
+func listTUILogEntries(ctx context.Context, store *sqlite.Store) ([]tui.LogEntry, error) {
+	rows, err := store.DB().QueryContext(ctx, `
+		SELECT id, stream_type, stream_id, event_type, event_version, scope, project_id, task_id, run_id, payload_json, occurred_at
+		FROM events
+		ORDER BY id DESC
+		LIMIT 12
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	records := make([]runtimeevents.Record, 0, 12)
+	for rows.Next() {
+		var record runtimeevents.Record
+		var streamType string
+		var eventType string
+		var occurredAt string
+		var payload string
+		var projectID sql.NullInt64
+		var taskID sql.NullInt64
+		var runID sql.NullInt64
+		if err := rows.Scan(
+			&record.ID,
+			&streamType,
+			&record.StreamID,
+			&eventType,
+			&record.Version,
+			&record.Scope,
+			&projectID,
+			&taskID,
+			&runID,
+			&payload,
+			&occurredAt,
+		); err != nil {
+			return nil, err
+		}
+		record.Payload = json.RawMessage(payload)
+		record.StreamType = runtimeevents.StreamType(streamType)
+		record.Type = runtimeevents.Type(eventType)
+		if projectID.Valid {
+			value := projectID.Int64
+			record.ProjectID = &value
+		}
+		if taskID.Valid {
+			value := taskID.Int64
+			record.TaskID = &value
+		}
+		if runID.Valid {
+			value := runID.Int64
+			record.RunID = &value
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, occurredAt)
+		if err == nil {
+			record.OccurredAt = parsed
+		}
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for left, right := 0, len(records)-1; left < right; left, right = left+1, right-1 {
+		records[left], records[right] = records[right], records[left]
+	}
+	summaries, err := runtimeoverview.BuildActivityEventSummaries(ctx, store, records, false)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]tui.LogEntry, 0, len(summaries))
+	for _, summary := range summaries {
+		entries = append(entries, tui.LogEntry{
+			Timestamp: summary.OccurredAt,
+			Line:      firstNonEmpty(summary.Summary, summary.EventType),
+			Labels: map[string]string{
+				"source":     "odin_events",
+				"event_type": summary.EventType,
+				"stream":     fmt.Sprintf("%s:%d", summary.StreamType, summary.StreamID),
+			},
+		})
+	}
+	return entries, nil
 }
 
 func listTUIInboxRows(ctx context.Context, db *sql.DB, limit int) ([]tui.FlowRow, error) {

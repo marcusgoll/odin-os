@@ -223,8 +223,28 @@ func recentLogRows(model Model) []string {
 		if line == "" {
 			line = "<empty>"
 		}
+		source := strings.TrimSpace(entry.Labels["source"])
+		eventType := strings.TrimSpace(entry.Labels["event_type"])
+		stream := strings.TrimSpace(entry.Labels["stream"])
+		if source == "odin_events" {
+			headerParts := []string{}
+			if entry.Timestamp != "" {
+				headerParts = append(headerParts, entry.Timestamp)
+			}
+			if eventType != "" {
+				headerParts = append(headerParts, eventType)
+			}
+			if stream != "" {
+				headerParts = append(headerParts, "stream="+stream)
+			}
+			rows = append(rows, strings.Join(headerParts, "  "))
+			rows = append(rows, "  "+line)
+			continue
+		}
 		if entry.Timestamp != "" {
-			line = entry.Timestamp + "  " + line
+			rows = append(rows, entry.Timestamp)
+			rows = append(rows, "  "+line)
+			continue
 		}
 		rows = append(rows, line)
 	}
@@ -324,14 +344,16 @@ func flowPanel(model Model) panel {
 	if len(model.Flows) > 0 {
 		rows = rows[:0]
 		for _, flow := range model.Flows {
-			rows = append(rows, fmt.Sprintf(
-				"%s %s source=%s status=%s subject=%s",
-				valueOrNone(flow.Direction),
-				valueOrNone(flow.Ref),
-				valueOrNone(flow.Source),
-				valueOrNone(flow.Status),
-				valueOrNone(flow.Subject),
-			))
+			rows = append(rows,
+				fmt.Sprintf(
+					"%s %s status=%s source=%s",
+					valueOrNone(flow.Direction),
+					valueOrNone(flow.Ref),
+					valueOrNone(flow.Status),
+					valueOrNone(flow.Source),
+				),
+				"  "+valueOrNone(flow.Subject),
+			)
 		}
 	}
 	return panel{Title: "INBOX / OUTBOX", Rows: rows, Span: true}
@@ -342,13 +364,15 @@ func agentsPanel(model Model) panel {
 	if len(model.Agents) > 0 {
 		rows = rows[:0]
 		for _, agent := range model.Agents {
-			rows = append(rows, fmt.Sprintf(
-				"%s task=%s project=%s status=%s",
-				valueOrNone(agent.Name),
-				valueOrNone(agent.Task),
-				valueOrNone(agent.Project),
-				valueOrNone(agent.Status),
-			))
+			rows = append(rows,
+				fmt.Sprintf(
+					"%s status=%s project=%s",
+					valueOrNone(agent.Name),
+					valueOrNone(agent.Status),
+					valueOrNone(agent.Project),
+				),
+				"  task="+valueOrNone(agent.Task),
+			)
 		}
 	}
 	return panel{Title: "AGENTS RUNNING", Rows: rows}
@@ -359,13 +383,15 @@ func goalsPanel(model Model) panel {
 	if len(model.Goals) > 0 {
 		rows = rows[:0]
 		for _, goal := range model.Goals {
-			rows = append(rows, fmt.Sprintf(
-				"goal=%d status=%s run=%s title=%s",
-				goal.ID,
-				valueOrNone(goal.Status),
-				valueOrNone(goal.CurrentRun),
-				valueOrNone(goal.Title),
-			))
+			rows = append(rows,
+				fmt.Sprintf(
+					"goal=%d status=%s run=%s",
+					goal.ID,
+					valueOrNone(goal.Status),
+					valueOrNone(goal.CurrentRun),
+				),
+			)
+			rows = append(rows, "  "+valueOrNone(goal.Title))
 		}
 	}
 	return panel{Title: "CURRENT GOALS", Rows: rows}
@@ -631,10 +657,78 @@ func renderPanelLines(panel panel, width int, color bool) []string {
 	width = normalizedPanelWidth(width)
 	lines := []string{boxTop(panel.Title, width, color)}
 	for _, row := range panel.Rows {
-		lines = append(lines, boxRow(row, width))
+		for _, wrapped := range wrapPanelRow(row, width-4) {
+			lines = append(lines, boxRow(wrapped, width))
+		}
 	}
 	lines = append(lines, boxBottom(width))
 	return lines
+}
+
+func wrapPanelRow(text string, limit int) []string {
+	text = strings.ReplaceAll(text, "\t", " ")
+	parts := strings.Split(text, "\n")
+	rows := make([]string, 0, len(parts))
+	for _, part := range parts {
+		rows = append(rows, wrapVisible(part, limit)...)
+	}
+	return rows
+}
+
+func wrapVisible(text string, limit int) []string {
+	if limit <= 0 || visibleLen(text) <= limit {
+		return []string{text}
+	}
+	plain := stripANSI(text)
+	indentWidth := len(plain) - len(strings.TrimLeft(plain, " "))
+	indent := strings.Repeat(" ", indentWidth)
+	continuation := indent
+	if indentWidth == 0 {
+		continuation = "  "
+	}
+	words := strings.Fields(plain)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	rows := []string{}
+	current := ""
+	prefix := indent
+	for _, word := range words {
+		candidate := word
+		if current != "" {
+			candidate = current + " " + word
+		} else if prefix != "" {
+			candidate = prefix + word
+		}
+		if visibleLen(candidate) <= limit {
+			current = candidate
+			continue
+		}
+		if current != "" {
+			rows = append(rows, current)
+			current = ""
+			prefix = continuation
+		}
+		for visibleLen(prefix+word) > limit {
+			available := limit - visibleLen(prefix)
+			if available < 4 {
+				available = limit
+				prefix = ""
+			}
+			runes := []rune(word)
+			if len(runes) <= available {
+				break
+			}
+			rows = append(rows, prefix+string(runes[:available]))
+			word = string(runes[available:])
+			prefix = continuation
+		}
+		current = prefix + word
+	}
+	if current != "" {
+		rows = append(rows, current)
+	}
+	return rows
 }
 
 func writePanelColumns(builder *strings.Builder, left []string, right []string, gap int) {
