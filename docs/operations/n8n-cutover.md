@@ -12,6 +12,20 @@ This playbook covers the first n8n intake cutover onto `odin-os`. The initial pi
 
 Move the `pbs` n8n workflows onto the Odin OS intake path so queued work lands in `odin intake enqueue`, executes under `odin serve`, and no longer relies on legacy `/var/odin/inbox` drops.
 
+For alerts and generic webhooks that are not already approved executable work,
+use the Odin-owned raw intake endpoint instead:
+
+- configure `ODIN_N8N_WEBHOOK_TOKEN` on the Odin service host
+- have n8n send `POST /webhooks/n8n/intake` with `X-Odin-N8N-Token` or
+  `Authorization: Bearer <token>`
+- send normalized source facts plus a JSON-object `payload`
+- verify the result with `odin intake raw list` or
+  `odin intake raw show <intake-id>`
+
+This endpoint creates durable Intake Items only. It does not replace the
+existing `odin intake enqueue` cutover path for workflows that intentionally
+queue executable Odin tasks.
+
 ## Operator steps
 
 1. import `odin-os` workflow exports into n8n

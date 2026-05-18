@@ -46,6 +46,7 @@ type Dependencies struct {
 	EmailActionSendmail  string
 	Admin                AdminActions
 	Tmux                 TmuxStatusProvider
+	N8NWebhookToken      string
 	GitHubWebhookSecret  string
 	GitHubIssueIngester  GitHubIssueIngester
 	RegistrySnapshot     registry.Snapshot
@@ -442,6 +443,9 @@ func NewOperationalHandler(deps Dependencies) http.Handler {
 	})
 	mux.HandleFunc("POST /webhooks/github/issues", func(writer http.ResponseWriter, request *http.Request) {
 		handleGitHubIssuesWebhook(writer, request, deps)
+	})
+	mux.HandleFunc("POST /webhooks/n8n/intake", func(writer http.ResponseWriter, request *http.Request) {
+		handleN8NIntakeWebhook(writer, request, deps, now)
 	})
 	mux.HandleFunc("/metrics", func(writer http.ResponseWriter, request *http.Request) {
 		if cachedSnapshot, ok := probeCache.recentMetrics(now(), operationalProbeCacheFreshAge); ok {

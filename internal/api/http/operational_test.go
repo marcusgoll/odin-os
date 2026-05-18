@@ -2358,6 +2358,131 @@ func TestMobileRawIntakeCreateUsesCanonicalIntakePath(t *testing.T) {
 	}
 }
 
+func TestN8NWebhookCreatesCanonicalRawIntakeWithoutExecutableWork(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	defer store.Close()
+
+	server := httptest.NewServer(httpapi.NewOperationalHandler(httpapi.Dependencies{
+		Store:           store,
+		ReadModels:      store.DB(),
+		N8NWebhookToken: "n8n-secret",
+	}))
+	defer server.Close()
+
+	body := bytes.NewBufferString(`{
+		"schema_version":1,
+		"source":"n8n",
+		"type":"alert",
+		"project_key":"odin-os",
+		"title":"Odin alert exporter absent",
+		"external_object_id":"alertmanager:odin:exporter_absent",
+		"requested_by":"n8n",
+		"workflow_id":"wf-odin-alerts",
+		"workflow_name":"Odin Alerts",
+		"execution_id":"exec-42",
+		"payload":{"alertname":"ExporterAbsent","secret":"do-not-echo"}
+	}`)
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/webhooks/n8n/intake", body)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Odin-N8N-Token", "n8n-secret")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST /webhooks/n8n/intake error = %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		raw, _ := io.ReadAll(response.Body)
+		t.Fatalf("POST /webhooks/n8n/intake status = %d body=%s, want %d", response.StatusCode, string(raw), http.StatusAccepted)
+	}
+	rawBody, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v", err)
+	}
+	if strings.Contains(string(rawBody), "do-not-echo") {
+		t.Fatalf("n8n intake response echoed raw payload: %s", string(rawBody))
+	}
+	var webhookResponse struct {
+		DeliveryMode string `json:"delivery_mode"`
+		IntakeItem   struct {
+			ID         int64  `json:"id"`
+			Status     string `json:"status"`
+			Source     string `json:"source"`
+			IntakeType string `json:"intake_type"`
+			DedupeKey  string `json:"dedupe_key"`
+			ProjectKey string `json:"project_key"`
+			Subject    string `json:"subject"`
+		} `json:"intake_item"`
+	}
+	if err := json.Unmarshal(rawBody, &webhookResponse); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if webhookResponse.DeliveryMode != "n8n_webhook" || webhookResponse.IntakeItem.Status != "received" || webhookResponse.IntakeItem.Source != "n8n" || webhookResponse.IntakeItem.IntakeType != "alert" {
+		t.Fatalf("n8n intake response = %+v, want received n8n alert", webhookResponse)
+	}
+	if webhookResponse.IntakeItem.ProjectKey != "odin-os" || !strings.HasPrefix(webhookResponse.IntakeItem.DedupeKey, "odin-intake:") {
+		t.Fatalf("n8n intake response = %+v, want scoped Odin-owned dedupe key", webhookResponse.IntakeItem)
+	}
+
+	items, err := store.ListIntakeItems(ctx, sqlite.ListIntakeItemsParams{WorkspaceID: "default"})
+	if err != nil {
+		t.Fatalf("ListIntakeItems() error = %v", err)
+	}
+	if len(items) != 1 || items[0].SourceFamily != "n8n" || items[0].Status != "received" || items[0].ScopeKey != "odin-os" {
+		t.Fatalf("intake items = %+v, want one received project-scoped n8n raw intake item", items)
+	}
+	var facts map[string]any
+	if err := json.Unmarshal([]byte(items[0].SourceFactsJSON), &facts); err != nil {
+		t.Fatalf("source facts unmarshal error = %v", err)
+	}
+	if facts["payload_policy"] != "stored_in_source_facts_json" || facts["received_via"] != "odin_n8n_webhook" {
+		t.Fatalf("source facts = %+v, want n8n webhook payload policy", facts)
+	}
+	var taskIntakes int
+	if err := store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM task_intakes`).Scan(&taskIntakes); err != nil {
+		t.Fatalf("count task_intakes error = %v", err)
+	}
+	if taskIntakes != 0 {
+		t.Fatalf("task_intakes = %d, want 0 executable task intake rows at webhook ingress", taskIntakes)
+	}
+	events, err := store.ListEvents(ctx, sqlite.ListEventsParams{})
+	if err != nil {
+		t.Fatalf("ListEvents() error = %v", err)
+	}
+	if !hasRuntimeEventType(events, runtimeevents.EventIntakeItemCreated) {
+		t.Fatalf("events = %+v, want intake.item_created audit event", events)
+	}
+}
+
+func TestN8NWebhookFailsClosedWithoutToken(t *testing.T) {
+	t.Parallel()
+
+	store := openStore(t)
+	defer store.Close()
+
+	server := httptest.NewServer(httpapi.NewOperationalHandler(httpapi.Dependencies{
+		Store:           store,
+		ReadModels:      store.DB(),
+		N8NWebhookToken: "n8n-secret",
+	}))
+	defer server.Close()
+
+	response, err := http.Post(server.URL+"/webhooks/n8n/intake", "application/json", strings.NewReader(`{"type":"alert","title":"Unauthorized alert","payload":{}}`))
+	if err != nil {
+		t.Fatalf("POST /webhooks/n8n/intake error = %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		raw, _ := io.ReadAll(response.Body)
+		t.Fatalf("POST /webhooks/n8n/intake status = %d body=%s, want %d", response.StatusCode, string(raw), http.StatusUnauthorized)
+	}
+}
+
 type recordingAdminActions struct {
 	killSwitchOnCalls int
 	pauseIssueID      int64
