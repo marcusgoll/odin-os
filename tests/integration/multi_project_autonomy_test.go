@@ -437,7 +437,7 @@ func (git *recordingGitAdapter) AddWorktree(_ context.Context, repoRoot, worktre
 	git.branchName = branchName
 	git.worktreePath = worktreePath
 	git.addWorktreeCalls++
-	return nil
+	return os.MkdirAll(worktreePath, 0o755)
 }
 
 func (git *recordingGitAdapter) RemoveWorktree(context.Context, string, string) error {
