@@ -583,7 +583,8 @@ func TestRunWithProviderEnrichesRenderedFrame(t *testing.T) {
 	}
 	for _, want := range []string{
 		"│ NAME          Odin Core",
-		"│ codex task=goal-7 project=odin-os status=running",
+		"│ codex status=running project=odin-os",
+		"│   task=goal-7",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
@@ -612,7 +613,8 @@ func TestRunWithProviderRendersWhenTelemetryIsUnavailable(t *testing.T) {
 		"│ HEALTH        UNKNOWN",
 		"│ SCORE         unknown",
 		"│ TELEMETRY     unavailable",
-		"│ goal=7 status=running run=none title=Keep overview visible",
+		"│ goal=7 status=running run=none",
+		"│   Keep overview visible",
 		"unavailable: unavailable telemetry",
 	} {
 		if !strings.Contains(stdout.String(), want) {
