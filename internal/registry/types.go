@@ -90,6 +90,16 @@ type ImplementationRef struct {
 	Path string `yaml:"path,omitempty"`
 }
 
+type CurationMetadata struct {
+	Status            string   `yaml:"status,omitempty" json:"status,omitempty"`
+	QualityLevel      string   `yaml:"quality_level,omitempty" json:"quality_level,omitempty"`
+	RiskClass         string   `yaml:"risk_class,omitempty" json:"risk_class,omitempty"`
+	ProofRequirements []string `yaml:"proof_requirements,omitempty" json:"proof_requirements,omitempty"`
+	PreferredFor      []string `yaml:"preferred_for,omitempty" json:"preferred_for,omitempty"`
+	BlockedReason     string   `yaml:"blocked_reason,omitempty" json:"blocked_reason,omitempty"`
+	Replacement       string   `yaml:"replacement,omitempty" json:"replacement,omitempty"`
+}
+
 type Frontmatter struct {
 	APIVersion     string            `yaml:"apiVersion"`
 	Kind           Kind              `yaml:"kind"`
@@ -102,6 +112,7 @@ type Frontmatter struct {
 	Dependencies   []DependencyRef   `yaml:"dependencies"`
 	Execution      ExecutionPolicy   `yaml:"execution"`
 	Implementation ImplementationRef `yaml:"implementation"`
+	Curation       CurationMetadata  `yaml:"curation"`
 
 	Key                string            `yaml:"key"`
 	Title              string            `yaml:"title"`
@@ -186,6 +197,7 @@ type Item struct {
 	Dependencies   []DependencyRef
 	Execution      ExecutionPolicy
 	Implementation ImplementationRef
+	Curation       CurationMetadata
 
 	Key                string
 	Title              string

@@ -97,8 +97,21 @@ func cloneDescriptor(descriptor Descriptor) Descriptor {
 	cloned.AppliesTo = append([]string(nil), descriptor.AppliesTo...)
 	cloned.Composes = append([]string(nil), descriptor.Composes...)
 	cloned.Aliases = append([]string(nil), descriptor.Aliases...)
+	cloned.Curation = cloneCurationMetadata(descriptor.Curation)
 	cloned.Sections = cloneSections(descriptor.Sections)
 	return cloned
+}
+
+func cloneCurationMetadata(metadata registry.CurationMetadata) registry.CurationMetadata {
+	return registry.CurationMetadata{
+		Status:            metadata.Status,
+		QualityLevel:      metadata.QualityLevel,
+		RiskClass:         metadata.RiskClass,
+		ProofRequirements: append([]string(nil), metadata.ProofRequirements...),
+		PreferredFor:      append([]string(nil), metadata.PreferredFor...),
+		BlockedReason:     metadata.BlockedReason,
+		Replacement:       metadata.Replacement,
+	}
 }
 
 func cloneDiagnostics(diagnostics []registry.Diagnostic) []registry.Diagnostic {

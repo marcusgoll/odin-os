@@ -9,6 +9,7 @@ import (
 
 	caldriver "odin-os/internal/adapters/calendar"
 	webdriver "odin-os/internal/adapters/web"
+	"odin-os/internal/registry"
 	"odin-os/internal/tools/invocation"
 )
 
@@ -42,6 +43,138 @@ func BuiltinDefinitions() map[string]ToolDefinition {
 					RawRef:          "builtin://project_status/result",
 					RawOutput:       fmt.Sprintf("project=%s status=ready", projectKey),
 				}, nil
+			},
+		},
+		{
+			Key:        "code.edit",
+			Title:      "Code Edit",
+			Summary:    "Plans a bounded managed-project code edit and returns safe dry-run evidence until Work Item-backed execution is available.",
+			Scopes:     []string{"project", "odin-core"},
+			Tags:       []string{"software-work", "code", "mutation", "curated"},
+			CostHint:   CostHintMedium,
+			BudgetCost: 3,
+			SourceRef:  "builtin://code.edit",
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_key":         map[string]any{"type": "string"},
+					"objective":           map[string]any{"type": "string"},
+					"allowed_write_scope": map[string]any{"type": "string"},
+					"work_item_id":        map[string]any{"type": "string"},
+					"dry_run":             map[string]any{"type": "boolean"},
+				},
+			},
+			Curation: curatedSoftwareWorkCuration("workspace_mutation", []string{"implementation", "managed_project_work"}),
+			Invoke: func(input map[string]string) (StructuredResult, error) {
+				return curatedSoftwareWorkResult("code.edit", "blocked", input, map[string]string{
+					"policy_outcome": "blocked",
+					"dry_run":        "true",
+					"blocked_reason": "code.edit requires Work Item-backed sandboxed execution before mutating files",
+				}), nil
+			},
+		},
+		{
+			Key:        "tests.run",
+			Title:      "Tests Run",
+			Summary:    "Selects a repo-owned verification command and returns dry-run-safe execution evidence for managed software work.",
+			Scopes:     []string{"project", "odin-core"},
+			Tags:       []string{"software-work", "tests", "verification", "curated"},
+			CostHint:   CostHintMedium,
+			BudgetCost: 2,
+			SourceRef:  "builtin://tests.run",
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_key": map[string]any{"type": "string"},
+					"command_key": map[string]any{"type": "string"},
+					"scope":       map[string]any{"type": "string"},
+					"dry_run":     map[string]any{"type": "boolean"},
+				},
+			},
+			Curation: curatedSoftwareWorkCuration("read_only", []string{"verification", "repo_owned_tests"}),
+			Invoke: func(input map[string]string) (StructuredResult, error) {
+				commandKey := strings.TrimSpace(input["command_key"])
+				if commandKey == "" {
+					commandKey = "focused"
+				}
+				if !allowedCuratedTestCommand(commandKey) {
+					return StructuredResult{}, fmt.Errorf("command_key %q is not a curated repo-owned test command", commandKey)
+				}
+				return curatedSoftwareWorkResult("tests.run", "dry_run", input, map[string]string{
+					"policy_outcome": "allowed_dry_run",
+					"dry_run":        "true",
+					"command_key":    commandKey,
+				}), nil
+			},
+		},
+		{
+			Key:        "pull_request.create",
+			Title:      "Pull Request Create",
+			Summary:    "Prepares a dry-run pull request proposal from Odin-governed branch evidence.",
+			Scopes:     []string{"project", "odin-core"},
+			Tags:       []string{"software-work", "github", "pull-request", "curated"},
+			CostHint:   CostHintMedium,
+			BudgetCost: 3,
+			SourceRef:  "builtin://pull_request.create",
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_key":    map[string]any{"type": "string"},
+					"branch":         map[string]any{"type": "string"},
+					"base_branch":    map[string]any{"type": "string"},
+					"title":          map[string]any{"type": "string"},
+					"body":           map[string]any{"type": "string"},
+					"work_item_id":   map[string]any{"type": "string"},
+					"run_attempt_id": map[string]any{"type": "string"},
+					"evidence_ref":   map[string]any{"type": "string"},
+					"dry_run":        map[string]any{"type": "boolean"},
+				},
+			},
+			Curation: curatedSoftwareWorkCuration("external_mutation", []string{"pull_request", "github", "dry_run"}),
+			Invoke: func(input map[string]string) (StructuredResult, error) {
+				return curatedSoftwareWorkResult("pull_request.create", "blocked", input, map[string]string{
+					"policy_outcome": "blocked",
+					"dry_run":        "true",
+					"blocked_reason": "pull_request.create requires branch, verification, PR-template, and approval evidence before live GitHub mutation",
+				}), nil
+			},
+		},
+		{
+			Key:        "api.call",
+			Title:      "API Call",
+			Summary:    "Calls declared API adapter operations only; v1 supports fixture/read-only dry-run evidence and blocks undeclared operations.",
+			Scopes:     []string{"project", "odin-core", "global"},
+			Tags:       []string{"software-work", "api", "adapter", "curated"},
+			CostHint:   CostHintMedium,
+			BudgetCost: 2,
+			SourceRef:  "builtin://api.call",
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"adapter_key":   map[string]any{"type": "string"},
+					"operation_key": map[string]any{"type": "string"},
+					"dry_run":       map[string]any{"type": "boolean"},
+				},
+			},
+			Curation: curatedSoftwareWorkCuration("external_mutation", []string{"api_adapter", "declared_operation", "dry_run"}),
+			Invoke: func(input map[string]string) (StructuredResult, error) {
+				adapterKey := strings.TrimSpace(input["adapter_key"])
+				operationKey := strings.TrimSpace(input["operation_key"])
+				if adapterKey == "" {
+					adapterKey = "fixture"
+				}
+				if operationKey == "" {
+					operationKey = "read_status"
+				}
+				if adapterKey != "fixture" || operationKey != "read_status" {
+					return StructuredResult{}, fmt.Errorf("api.call supports only fixture/read_status in the curated v1 slice")
+				}
+				return curatedSoftwareWorkResult("api.call", "dry_run", input, map[string]string{
+					"policy_outcome": "allowed_read_only_fixture",
+					"dry_run":        "true",
+					"adapter_key":    adapterKey,
+					"operation_key":  operationKey,
+				}), nil
 			},
 		},
 		{
@@ -643,7 +776,64 @@ func cloneToolDefinition(definition ToolDefinition) ToolDefinition {
 	cloned.Scopes = append([]string(nil), definition.Scopes...)
 	cloned.Tags = append([]string(nil), definition.Tags...)
 	cloned.Schema = cloneAnyMap(definition.Schema)
+	cloned.Curation.ProofRequirements = append([]string(nil), definition.Curation.ProofRequirements...)
+	cloned.Curation.PreferredFor = append([]string(nil), definition.Curation.PreferredFor...)
 	return cloned
+}
+
+func curatedSoftwareWorkCuration(riskClass string, preferredFor []string) registry.CurationMetadata {
+	return registry.CurationMetadata{
+		Status:            "curated",
+		QualityLevel:      "runtime_proven",
+		RiskClass:         riskClass,
+		ProofRequirements: []string{"descriptor", "invocation", "policy", "durable_evidence", "operator_readback"},
+		PreferredFor:      append([]string(nil), preferredFor...),
+	}
+}
+
+func curatedSoftwareWorkResult(key string, state string, input map[string]string, facts map[string]string) StructuredResult {
+	keyFacts := map[string]string{
+		"capability_key": key,
+		"state":          state,
+	}
+	for factKey, factValue := range facts {
+		keyFacts[factKey] = factValue
+	}
+	if projectKey := strings.TrimSpace(input["project_key"]); projectKey != "" {
+		keyFacts["project_key"] = projectKey
+	}
+	if workItemID := strings.TrimSpace(input["work_item_id"]); workItemID != "" {
+		keyFacts["work_item_id"] = workItemID
+	}
+
+	artifacts := make([]string, 0, len(keyFacts))
+	for factKey, factValue := range keyFacts {
+		artifacts = append(artifacts, factKey+"="+factValue)
+	}
+
+	return StructuredResult{
+		CapabilityKey: key,
+		Status:        state,
+		Summary:       fmt.Sprintf("%s prepared %s evidence; no live mutation was performed.", key, state),
+		Artifacts:     artifacts,
+		KeyFacts:      keyFacts,
+		Evidence: map[string]any{
+			"dry_run":        keyFacts["dry_run"] == "true",
+			"policy_outcome": keyFacts["policy_outcome"],
+			"blocked_reason": keyFacts["blocked_reason"],
+		},
+		RawRef:    "builtin://" + key + "/result",
+		RawOutput: strings.Join(artifacts, "\n"),
+	}
+}
+
+func allowedCuratedTestCommand(commandKey string) bool {
+	switch strings.TrimSpace(commandKey) {
+	case "focused", "package", "full-ci", "e2e":
+		return true
+	default:
+		return false
+	}
 }
 
 func cloneAnyMap(values map[string]any) map[string]any {

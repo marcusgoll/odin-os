@@ -50,6 +50,7 @@ type ToolDefinition struct {
 	BudgetCost       int
 	SourceRef        string
 	Schema           map[string]any
+	Curation         registry.CurationMetadata
 	RequiresApproval bool
 	ApprovalReason   string
 	Invoke           func(map[string]string) (StructuredResult, error)
@@ -86,11 +87,13 @@ type Expansion struct {
 
 type StructuredResult struct {
 	CapabilityKey   string
+	Status          string
 	Summary         string
 	Artifacts       []string
 	KeyFacts        map[string]string
 	FollowOnOptions []string
 	MemoryRecords   []MemoryRecord
+	Evidence        map[string]any
 	RawRef          string
 	RawOutput       string
 }

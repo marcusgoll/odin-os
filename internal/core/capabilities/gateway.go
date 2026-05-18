@@ -80,6 +80,36 @@ func (gateway *Gateway) ListCapabilities(kind registry.Kind, scope string) []Cap
 	return cards
 }
 
+func (gateway *Gateway) ListCuratedCapabilities(kind registry.Kind, scope string) []CapabilityCard {
+	if gateway == nil || gateway.snapshot == nil {
+		return nil
+	}
+
+	snapshot := gateway.snapshot()
+	cards := make([]CapabilityCard, 0, len(snapshot.Capabilities))
+	for _, descriptor := range snapshot.Capabilities {
+		if kind != registry.KindUnknown && descriptor.Kind != kind {
+			continue
+		}
+		if !matchesCapabilityScope(descriptor, scope) {
+			continue
+		}
+		if !isCuratedCapability(descriptor.Curation.Status) {
+			continue
+		}
+		cards = append(cards, capabilityCard(descriptor))
+	}
+
+	sort.Slice(cards, func(i, j int) bool {
+		if cards[i].ID != cards[j].ID {
+			return cards[i].ID < cards[j].ID
+		}
+		return cards[i].Version < cards[j].Version
+	})
+
+	return cards
+}
+
 func (gateway *Gateway) GetCapability(id, version string) (Descriptor, error) {
 	descriptor, err := gateway.lookupCapability(id, version)
 	if err != nil {
@@ -167,14 +197,24 @@ func matchesCapabilityScope(descriptor Descriptor, scope string) bool {
 
 func capabilityCard(descriptor Descriptor) CapabilityCard {
 	return CapabilityCard{
-		ID:      descriptor.Key,
-		Kind:    descriptor.Kind,
-		Name:    descriptor.Name,
-		Title:   descriptor.Title,
-		Version: descriptor.Version,
-		Scope:   descriptor.Availability.Scope,
-		Summary: descriptor.Summary,
-		Status:  descriptor.Status,
+		ID:       descriptor.Key,
+		Kind:     descriptor.Kind,
+		Name:     descriptor.Name,
+		Title:    descriptor.Title,
+		Version:  descriptor.Version,
+		Scope:    descriptor.Availability.Scope,
+		Summary:  descriptor.Summary,
+		Status:   descriptor.Status,
+		Curation: cloneCurationMetadata(descriptor.Curation),
+	}
+}
+
+func isCuratedCapability(status string) bool {
+	switch strings.TrimSpace(status) {
+	case "curated", "provisional":
+		return true
+	default:
+		return false
 	}
 }
 

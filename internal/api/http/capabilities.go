@@ -16,6 +16,7 @@ import (
 
 type CapabilityGateway interface {
 	ListCapabilities(kind registry.Kind, scope string) []capabilities.CapabilityCard
+	ListCuratedCapabilities(kind registry.Kind, scope string) []capabilities.CapabilityCard
 	GetCapability(id, version string) (capabilities.Descriptor, error)
 	InvokeCapability(context.Context, capabilities.InvokeRequest) (capabilities.InvokeResponse, error)
 	GetRun(context.Context, int64) (capabilities.RunEnvelope, error)
@@ -39,18 +40,20 @@ type capabilityDescriptorResponse struct {
 	Dependencies   []registry.DependencyRef   `json:"dependencies,omitempty"`
 	Execution      registry.ExecutionPolicy   `json:"execution,omitempty"`
 	Implementation registry.ImplementationRef `json:"implementation,omitempty"`
+	Curation       registry.CurationMetadata  `json:"curation,omitempty"`
 	Status         string                     `json:"status,omitempty"`
 }
 
 type capabilityCardResponse struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	Title   string `json:"title,omitempty"`
-	Version string `json:"version"`
-	Scope   string `json:"scope,omitempty"`
-	Summary string `json:"summary,omitempty"`
-	Status  string `json:"status,omitempty"`
+	ID       string                    `json:"id"`
+	Kind     string                    `json:"kind"`
+	Name     string                    `json:"name"`
+	Title    string                    `json:"title,omitempty"`
+	Version  string                    `json:"version"`
+	Scope    string                    `json:"scope,omitempty"`
+	Summary  string                    `json:"summary,omitempty"`
+	Status   string                    `json:"status,omitempty"`
+	Curation registry.CurationMetadata `json:"curation,omitempty"`
 }
 
 type invokeRequestBody struct {
@@ -80,17 +83,21 @@ func NewCapabilitiesHandler(deps CapabilitiesDependencies) http.Handler {
 
 		scopeFilter := strings.TrimSpace(request.URL.Query().Get("scope"))
 		cards := deps.Gateway.ListCapabilities(registry.KindUnknown, scopeFilter)
+		if parseBoolQuery(request.URL.Query().Get("curated")) {
+			cards = deps.Gateway.ListCuratedCapabilities(registry.KindUnknown, scopeFilter)
+		}
 		payload := make([]capabilityCardResponse, 0, len(cards))
 		for _, card := range cards {
 			payload = append(payload, capabilityCardResponse{
-				ID:      card.ID,
-				Kind:    string(card.Kind),
-				Name:    card.Name,
-				Title:   card.Title,
-				Version: card.Version,
-				Scope:   card.Scope,
-				Summary: card.Summary,
-				Status:  card.Status,
+				ID:       card.ID,
+				Kind:     string(card.Kind),
+				Name:     card.Name,
+				Title:    card.Title,
+				Version:  card.Version,
+				Scope:    card.Scope,
+				Summary:  card.Summary,
+				Status:   card.Status,
+				Curation: card.Curation,
 			})
 		}
 		writeJSON(writer, http.StatusOK, payload)
@@ -189,8 +196,18 @@ func handleGetCapability(writer http.ResponseWriter, request *http.Request, gate
 		Dependencies:   append([]registry.DependencyRef(nil), descriptor.Dependencies...),
 		Execution:      descriptor.Execution,
 		Implementation: descriptor.Implementation,
+		Curation:       descriptor.Curation,
 		Status:         descriptor.Status,
 	})
+}
+
+func parseBoolQuery(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func handleInvokeCapability(writer http.ResponseWriter, request *http.Request, gateway CapabilityGateway, id string, adminToken string) {

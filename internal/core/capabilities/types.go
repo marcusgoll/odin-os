@@ -15,14 +15,15 @@ type Snapshot struct {
 }
 
 type CapabilityCard struct {
-	ID      string
-	Kind    registry.Kind
-	Name    string
-	Title   string
-	Version string
-	Scope   string
-	Summary string
-	Status  string
+	ID       string
+	Kind     registry.Kind
+	Name     string
+	Title    string
+	Version  string
+	Scope    string
+	Summary  string
+	Status   string
+	Curation registry.CurationMetadata
 }
 
 type ScopeRef struct {

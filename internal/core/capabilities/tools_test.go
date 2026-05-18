@@ -1,8 +1,10 @@
 package capabilities
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"odin-os/internal/registry"
@@ -56,6 +58,67 @@ func TestBuiltinToolDescriptorsExposeVisibleTools(t *testing.T) {
 	}
 	if _, ok := descriptors["hidden_alias"]; ok {
 		t.Fatalf("hidden alias descriptor was exposed")
+	}
+}
+
+func TestBuiltinToolDescriptorsExposeCurationMetadata(t *testing.T) {
+	t.Parallel()
+
+	descriptors := BuiltinToolDescriptors(map[string]catalog.ToolDefinition{
+		"project_status": {
+			Key:       "project_status",
+			Title:     "Project Status",
+			Summary:   "Summarizes managed project status for planning.",
+			Scopes:    []string{"global", "project"},
+			Tags:      []string{"project", "status"},
+			SourceRef: "builtin://project_status",
+			Schema:    map[string]any{"type": "object"},
+			Curation: registry.CurationMetadata{
+				Status:            "curated",
+				QualityLevel:      "runtime_proven",
+				RiskClass:         "read_only",
+				ProofRequirements: []string{"invocation", "operator_readback"},
+				PreferredFor:      []string{"status_readback"},
+			},
+		},
+	})
+
+	descriptor := descriptors["project_status"]
+	if descriptor.Curation.Status != "curated" {
+		t.Fatalf("descriptor.Curation.Status = %q, want curated", descriptor.Curation.Status)
+	}
+	if descriptor.Curation.QualityLevel != "runtime_proven" {
+		t.Fatalf("descriptor.Curation.QualityLevel = %q, want runtime_proven", descriptor.Curation.QualityLevel)
+	}
+	if descriptor.Curation.RiskClass != "read_only" {
+		t.Fatalf("descriptor.Curation.RiskClass = %q, want read_only", descriptor.Curation.RiskClass)
+	}
+	if !slices.Contains(descriptor.Curation.ProofRequirements, "operator_readback") {
+		t.Fatalf("descriptor.Curation.ProofRequirements = %+v, want operator_readback", descriptor.Curation.ProofRequirements)
+	}
+	if !slices.Contains(descriptor.Curation.PreferredFor, "status_readback") {
+		t.Fatalf("descriptor.Curation.PreferredFor = %+v, want status_readback", descriptor.Curation.PreferredFor)
+	}
+}
+
+func TestCuratedSoftwareWorkBuiltinDescriptors(t *testing.T) {
+	t.Parallel()
+
+	descriptors := BuiltinToolDescriptors(catalog.BuiltinDefinitions())
+	for _, key := range []string{"code.edit", "tests.run", "pull_request.create", "api.call"} {
+		descriptor, ok := descriptors[key]
+		if !ok {
+			t.Fatalf("missing %s", key)
+		}
+		if descriptor.Curation.Status != "curated" {
+			t.Fatalf("%s curation status = %q, want curated", key, descriptor.Curation.Status)
+		}
+		if descriptor.InputSchema.Type != "object" {
+			t.Fatalf("%s input schema type = %q, want object", key, descriptor.InputSchema.Type)
+		}
+		if descriptor.OutputSchema.Type != "object" {
+			t.Fatalf("%s output schema type = %q, want object", key, descriptor.OutputSchema.Type)
+		}
 	}
 }
 
@@ -150,5 +213,36 @@ func TestInvokeBuiltinToolCapabilityBlocksApprovalRequiredTool(t *testing.T) {
 	}
 	if invoked {
 		t.Fatal("approval-required builtin tool invocation reached Invoke handler")
+	}
+}
+
+func TestInvokeCuratedBuiltinToolReturnsEvidenceEnvelope(t *testing.T) {
+	t.Parallel()
+
+	definitions := catalog.BuiltinDefinitions()
+	descriptor := BuiltinToolDescriptors(definitions)["code.edit"]
+
+	response, err := InvokeBuiltinToolCapability(context.Background(), definitions, InvokeRequest{
+		CapabilityID:      "code.edit",
+		CapabilityVersion: "1.0.0",
+		Input:             json.RawMessage(`{"project_key":"odin-core","objective":"edit code","dry_run":true}`),
+	}, descriptor)
+	if err != nil {
+		t.Fatalf("InvokeBuiltinToolCapability() error = %v", err)
+	}
+	if response.Status != "blocked" {
+		t.Fatalf("response.Status = %q, want blocked", response.Status)
+	}
+	if !bytes.Contains(response.Output, []byte(`"curation_status":"curated"`)) {
+		t.Fatalf("response.Output = %s, want curated curation status", string(response.Output))
+	}
+	if !bytes.Contains(response.Output, []byte(`"risk_class":"workspace_mutation"`)) {
+		t.Fatalf("response.Output = %s, want workspace_mutation risk class", string(response.Output))
+	}
+	if !bytes.Contains(response.Output, []byte(`"dry_run":true`)) {
+		t.Fatalf("response.Output = %s, want dry_run true", string(response.Output))
+	}
+	if !bytes.Contains(response.Output, []byte(`"blocked_reason"`)) {
+		t.Fatalf("response.Output = %s, want blocked_reason evidence", string(response.Output))
 	}
 }
