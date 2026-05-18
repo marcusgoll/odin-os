@@ -8,8 +8,8 @@ import (
 
 const (
 	defaultRenderWidth = 76
-	minRenderWidth     = 52
-	wideRenderWidth    = 118
+	minRenderWidth     = 40
+	wideRenderWidth    = 88
 	columnGap          = 2
 )
 

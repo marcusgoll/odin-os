@@ -316,6 +316,49 @@ func TestRenderOverviewUsesResponsiveColumnsOnWideTerminals(t *testing.T) {
 	}
 }
 
+func TestRenderOverviewKeepsLogColumnAtOperatorTerminalWidth(t *testing.T) {
+	t.Parallel()
+
+	output := RenderOverviewForTerminalSize(Model{
+		TelemetryAvailable: true,
+		Status:             "healthy",
+		HealthScore:        100,
+		LifecyclePhase:     "run",
+		ActiveRuns:         1,
+		Goals: []GoalRow{
+			{ID: 7, Title: "Keep overview visible without losing the log column", Status: "running"},
+		},
+		Flows: []FlowRow{
+			{Direction: "IN", Ref: "intake#8", Source: "n8n/alert", Status: "received", Subject: "Host global OOM event observed"},
+		},
+		Agents: []AgentRow{
+			{Name: "odin-worker-4", Task: "role=worker-4 command=bash cwd=/tmp/odin-orchestrator", Project: "odin-orchestrator", Status: "detached"},
+		},
+		Logs: []LogEntry{
+			{Timestamp: "2026-05-18T17:13:36Z", Line: "goal runner observed a long runtime event summary that must wrap inside the right column"},
+		},
+	}, 100, 36, false)
+
+	if !strings.Contains(output, "┐  ┌─ RECENT LOGS ") {
+		t.Fatalf("output = %q, want recent logs retained as second column at width 100", output)
+	}
+	for _, want := range []string{
+		"Keep overview visible",
+		"Host global OOM event observed",
+		"odin-worker-4 status=detached",
+		"goal runner observed",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("output = %q, want narrow operator fragment %q", output, want)
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(output, "\n"), "\n") {
+		if visibleLen(line) > 100 {
+			t.Fatalf("line width = %d, want <= 100: %q", visibleLen(line), line)
+		}
+	}
+}
+
 func TestRenderOverviewCompactsForShortTerminals(t *testing.T) {
 	t.Parallel()
 
