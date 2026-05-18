@@ -3,6 +3,7 @@ package workitems
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -125,16 +126,17 @@ func (service Service) QueueDelegatedChild(ctx context.Context, params QueueDele
 
 	key := delegatedChildTaskKey(params.ParentTask, params.Delegation)
 	return service.Queue(ctx, sqlite.CreateTaskParams{
-		ProjectID:    params.ParentTask.ProjectID,
-		Key:          key,
-		Title:        title,
-		ActionKey:    params.Delegation.ActionKey,
-		Scope:        params.ParentTask.Scope,
-		RequestedBy:  "supervisor",
-		WorkspaceID:  params.ParentTask.WorkspaceID,
-		InitiativeID: params.ParentTask.InitiativeID,
-		CompanionID:  params.ParentTask.CompanionID,
-		WorkKind:     "swarm_child",
+		ProjectID:          params.ParentTask.ProjectID,
+		Key:                key,
+		Title:              title,
+		AcceptanceCriteria: childAcceptanceCriteria(params.ParentTask, params.Delegation),
+		ActionKey:          params.Delegation.ActionKey,
+		Scope:              params.ParentTask.Scope,
+		RequestedBy:        "supervisor",
+		WorkspaceID:        params.ParentTask.WorkspaceID,
+		InitiativeID:       params.ParentTask.InitiativeID,
+		CompanionID:        params.ParentTask.CompanionID,
+		WorkKind:           "swarm_child",
 	})
 }
 
@@ -318,6 +320,24 @@ func errorsIsNotFound(err error) bool {
 
 func int64Ptr(value int64) *int64 {
 	return &value
+}
+
+func childAcceptanceCriteria(parentTask sqlite.Task, delegation sqlite.Delegation) []string {
+	if criteria := sqlite.NormalizeAcceptanceCriteria(delegationAcceptanceCriteria(delegation.DetailsJSON)); len(criteria) > 0 {
+		return criteria
+	}
+	return sqlite.NormalizeAcceptanceCriteria(parentTask.AcceptanceCriteria)
+}
+
+func delegationAcceptanceCriteria(detailsJSON string) []string {
+	type payload struct {
+		AcceptanceCriteria []string `json:"acceptance_criteria"`
+	}
+	var decoded payload
+	if err := json.Unmarshal([]byte(detailsJSON), &decoded); err != nil {
+		return nil
+	}
+	return decoded.AcceptanceCriteria
 }
 
 func delegatedChildTaskKey(parentTask sqlite.Task, delegation sqlite.Delegation) string {
