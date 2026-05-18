@@ -81,7 +81,7 @@ const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl ove
 const runsUsage = "usage: odin runs [--json] | odin runs show <run-id> | odin runs routing (--run <run-id>|--task <id|key>) [--json]"
 
 const schedulerUsage = "usage: odin scheduler tick [now=<RFC3339>] [recovery=<true|false>] [--dry-run|dry_run=<true|false>] [--json]"
-const capabilitiesUsage = "usage: odin capabilities list [--kind agent|skill|workflow|command|tool] [--scope <scope>] [--json]\n       odin capabilities show <id> [--version <version>] [--json]"
+const capabilitiesUsage = "usage: odin capabilities list [--kind agent|skill|workflow|command|tool] [--scope <scope>] [--curated] [--json]\n       odin capabilities show <id> [--version <version>] [--json]"
 const capabilityCommandSource = "capability_gateway"
 const capabilityPluginModel = "plugins_are_packages_not_runtime_kind"
 const serveUsage = "usage: odin serve"
@@ -1170,14 +1170,15 @@ type capabilityShowView struct {
 }
 
 type capabilityCardView struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Name    string `json:"name,omitempty"`
-	Title   string `json:"title,omitempty"`
-	Version string `json:"version"`
-	Scope   string `json:"scope,omitempty"`
-	Summary string `json:"summary,omitempty"`
-	Status  string `json:"status,omitempty"`
+	ID       string                    `json:"id"`
+	Kind     string                    `json:"kind"`
+	Name     string                    `json:"name,omitempty"`
+	Title    string                    `json:"title,omitempty"`
+	Version  string                    `json:"version"`
+	Scope    string                    `json:"scope,omitempty"`
+	Summary  string                    `json:"summary,omitempty"`
+	Status   string                    `json:"status,omitempty"`
+	Curation registry.CurationMetadata `json:"curation,omitempty"`
 }
 
 type capabilityDescriptorView struct {
@@ -1199,6 +1200,7 @@ type capabilityDescriptorView struct {
 	Scopes         []string                       `json:"scopes,omitempty"`
 	Tags           []string                       `json:"tags,omitempty"`
 	Owners         []string                       `json:"owners,omitempty"`
+	Curation       registry.CurationMetadata      `json:"curation,omitempty"`
 	Source         capabilityDescriptorSourceView `json:"source,omitempty"`
 }
 
@@ -1257,12 +1259,15 @@ func runCapabilities(ctx context.Context, app bootstrap.App, args []string, stdo
 }
 
 func runCapabilitiesList(gateway *capabilities.Gateway, args []string, stdout io.Writer) error {
-	jsonOutput, kind, scope, err := parseCapabilitiesListArgs(args)
+	jsonOutput, kind, scope, curated, err := parseCapabilitiesListArgs(args)
 	if err != nil {
 		return err
 	}
 
 	cards := gateway.ListCapabilities(kind, scope)
+	if curated {
+		cards = gateway.ListCuratedCapabilities(kind, scope)
+	}
 	view := capabilityListView{
 		Source:       capabilityCommandSource,
 		PluginModel:  capabilityPluginModel,
@@ -1317,47 +1322,53 @@ func runCapabilitiesShow(gateway *capabilities.Gateway, args []string, stdout io
 	return err
 }
 
-func parseCapabilitiesListArgs(args []string) (bool, registry.Kind, string, error) {
+func parseCapabilitiesListArgs(args []string) (bool, registry.Kind, string, bool, error) {
 	jsonOutput := false
 	kind := registry.KindUnknown
 	scope := ""
+	curated := false
 	for index := 0; index < len(args); index++ {
 		switch args[index] {
 		case "--json":
 			if jsonOutput {
-				return false, registry.KindUnknown, "", fmt.Errorf("duplicate --json flag")
+				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --json flag")
 			}
 			jsonOutput = true
+		case "--curated":
+			if curated {
+				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --curated flag")
+			}
+			curated = true
 		case "--kind":
 			if kind != registry.KindUnknown {
-				return false, registry.KindUnknown, "", fmt.Errorf("duplicate --kind flag")
+				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --kind flag")
 			}
 			if index+1 >= len(args) {
-				return false, registry.KindUnknown, "", fmt.Errorf("--kind requires a value")
+				return false, registry.KindUnknown, "", false, fmt.Errorf("--kind requires a value")
 			}
 			parsed, err := parseCapabilityKind(args[index+1])
 			if err != nil {
-				return false, registry.KindUnknown, "", err
+				return false, registry.KindUnknown, "", false, err
 			}
 			kind = parsed
 			index++
 		case "--scope":
 			if scope != "" {
-				return false, registry.KindUnknown, "", fmt.Errorf("duplicate --scope flag")
+				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --scope flag")
 			}
 			if index+1 >= len(args) {
-				return false, registry.KindUnknown, "", fmt.Errorf("--scope requires a value")
+				return false, registry.KindUnknown, "", false, fmt.Errorf("--scope requires a value")
 			}
 			scope = strings.TrimSpace(args[index+1])
 			if scope == "" {
-				return false, registry.KindUnknown, "", fmt.Errorf("--scope requires a value")
+				return false, registry.KindUnknown, "", false, fmt.Errorf("--scope requires a value")
 			}
 			index++
 		default:
-			return false, registry.KindUnknown, "", fmt.Errorf("%s", capabilitiesUsage)
+			return false, registry.KindUnknown, "", false, fmt.Errorf("%s", capabilitiesUsage)
 		}
 	}
-	return jsonOutput, kind, scope, nil
+	return jsonOutput, kind, scope, curated, nil
 }
 
 func parseCapabilitiesShowArgs(args []string) (string, string, bool, error) {
@@ -1444,14 +1455,15 @@ func resolveCLICapabilityDescriptor(gateway *capabilities.Gateway, id, version s
 
 func capabilityCardToView(card capabilities.CapabilityCard) capabilityCardView {
 	return capabilityCardView{
-		ID:      card.ID,
-		Kind:    string(card.Kind),
-		Name:    card.Name,
-		Title:   card.Title,
-		Version: card.Version,
-		Scope:   card.Scope,
-		Summary: card.Summary,
-		Status:  card.Status,
+		ID:       card.ID,
+		Kind:     string(card.Kind),
+		Name:     card.Name,
+		Title:    card.Title,
+		Version:  card.Version,
+		Scope:    card.Scope,
+		Summary:  card.Summary,
+		Status:   card.Status,
+		Curation: card.Curation,
 	}
 }
 
@@ -1497,9 +1509,10 @@ func capabilityDescriptorToView(descriptor capabilities.Descriptor) capabilityDe
 			Ref:  descriptor.Implementation.Ref,
 			Path: descriptor.Implementation.Path,
 		},
-		Scopes: append([]string(nil), descriptor.Scopes...),
-		Tags:   append([]string(nil), descriptor.Tags...),
-		Owners: append([]string(nil), descriptor.Owners...),
+		Scopes:   append([]string(nil), descriptor.Scopes...),
+		Tags:     append([]string(nil), descriptor.Tags...),
+		Owners:   append([]string(nil), descriptor.Owners...),
+		Curation: descriptor.Curation,
 		Source: capabilityDescriptorSourceView{
 			Path:         descriptor.Source.Path,
 			RelativePath: descriptor.Source.RelativePath,

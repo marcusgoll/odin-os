@@ -71,6 +71,54 @@ func TestGatewayListsCapabilities(t *testing.T) {
 	}
 }
 
+func TestGatewayListsOnlyCuratedCapabilities(t *testing.T) {
+	t.Parallel()
+
+	gateway := &Gateway{
+		snapshot: func() Snapshot {
+			return Snapshot{
+				Digest: "digest-123",
+				Capabilities: map[string]Descriptor{
+					"code.edit": {
+						Kind:         registry.KindTool,
+						Key:          "code.edit",
+						Name:         "code.edit",
+						Version:      "1.0.0",
+						Availability: registry.Availability{Scope: "project"},
+						Curation:     registry.CurationMetadata{Status: "curated", RiskClass: "workspace_mutation"},
+					},
+					"tests.run": {
+						Kind:         registry.KindTool,
+						Key:          "tests.run",
+						Name:         "tests.run",
+						Version:      "1.0.0",
+						Availability: registry.Availability{Scope: "project"},
+						Curation:     registry.CurationMetadata{Status: "provisional", RiskClass: "read_only"},
+					},
+					"project_status": {
+						Kind:         registry.KindTool,
+						Key:          "project_status",
+						Name:         "project_status",
+						Version:      "1.0.0",
+						Availability: registry.Availability{Scope: "project"},
+					},
+				},
+			}
+		},
+	}
+
+	cards := gateway.ListCuratedCapabilities(registry.KindTool, "project")
+	if len(cards) != 2 {
+		t.Fatalf("ListCuratedCapabilities() len = %d, want 2", len(cards))
+	}
+	if cards[0].ID != "code.edit" || cards[0].Curation.Status != "curated" {
+		t.Fatalf("cards[0] = %+v, want code.edit curated", cards[0])
+	}
+	if cards[1].ID != "tests.run" || cards[1].Curation.Status != "provisional" {
+		t.Fatalf("cards[1] = %+v, want tests.run provisional", cards[1])
+	}
+}
+
 func TestGatewayReturnsExpandedDescriptor(t *testing.T) {
 	t.Parallel()
 

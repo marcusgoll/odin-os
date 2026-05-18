@@ -240,6 +240,45 @@ func TestHTTPCapabilityInvokeRequiresAdminAuth(t *testing.T) {
 	}
 }
 
+func TestCapabilitiesHandlerListsCuratedCapabilities(t *testing.T) {
+	t.Parallel()
+
+	gateway := &recordingHTTPCapabilityGateway{
+		cardsByScope: map[string][]capabilities.CapabilityCard{
+			"project": {
+				{ID: "code.edit", Kind: registry.KindTool, Name: "code.edit", Version: "1.0.0", Scope: "project", Curation: registry.CurationMetadata{Status: "curated", RiskClass: "workspace_mutation"}},
+				{ID: "project_status", Kind: registry.KindTool, Name: "project_status", Version: "1.0.0", Scope: "project"},
+			},
+		},
+	}
+
+	server := httptest.NewServer(httpapi.NewCapabilitiesHandler(httpapi.CapabilitiesDependencies{
+		Gateway: gateway,
+	}))
+	defer server.Close()
+
+	res := mustRequest(t, server, http.MethodGet, "/capabilities?scope=project&curated=true", nil)
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /capabilities curated status = %d, want %d", res.StatusCode, http.StatusOK)
+	}
+
+	var cards []struct {
+		ID       string `json:"id"`
+		Curation struct {
+			Status    string `json:"status"`
+			RiskClass string `json:"risk_class"`
+		} `json:"curation"`
+	}
+	decodeJSON(t, res.Body, &cards)
+	if len(cards) != 1 || cards[0].ID != "code.edit" {
+		t.Fatalf("curated cards = %+v, want only code.edit", cards)
+	}
+	if cards[0].Curation.Status != "curated" || cards[0].Curation.RiskClass != "workspace_mutation" {
+		t.Fatalf("curated card curation = %+v, want curated workspace_mutation", cards[0].Curation)
+	}
+}
+
 func TestCapabilitiesHandlerFallsBackForRunsWhenGatewayIsUnavailable(t *testing.T) {
 	t.Parallel()
 
@@ -354,6 +393,17 @@ func (gateway *recordingHTTPCapabilityGateway) ListCapabilities(kind registry.Ki
 		return append([]capabilities.CapabilityCard(nil), cards...)
 	}
 	return nil
+}
+
+func (gateway *recordingHTTPCapabilityGateway) ListCuratedCapabilities(kind registry.Kind, scope string) []capabilities.CapabilityCard {
+	cards := gateway.ListCapabilities(kind, scope)
+	out := make([]capabilities.CapabilityCard, 0, len(cards))
+	for _, card := range cards {
+		if card.Curation.Status == "curated" || card.Curation.Status == "provisional" {
+			out = append(out, card)
+		}
+	}
+	return out
 }
 
 func (gateway *recordingHTTPCapabilityGateway) GetCapability(id, version string) (capabilities.Descriptor, error) {

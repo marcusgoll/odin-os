@@ -1393,6 +1393,76 @@ The operator can decide the next action without extra lookup.
 	}
 }
 
+func TestRunCapabilitiesListCuratedJSON(t *testing.T) {
+	t.Parallel()
+
+	root := testRepoRoot(t)
+
+	var listOutput bytes.Buffer
+	if err := Run(context.Background(), root, []string{"capabilities", "list", "--curated", "--json"}, strings.NewReader(""), &listOutput); err != nil {
+		t.Fatalf("Run(capabilities list --curated --json) error = %v\n%s", err, listOutput.String())
+	}
+
+	var listPayload struct {
+		Capabilities []struct {
+			ID       string `json:"id"`
+			Curation struct {
+				Status    string `json:"status"`
+				RiskClass string `json:"risk_class"`
+			} `json:"curation"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(listOutput.Bytes(), &listPayload); err != nil {
+		t.Fatalf("capabilities list curated json = %v\n%s", err, listOutput.String())
+	}
+	foundCodeEdit := false
+	for _, card := range listPayload.Capabilities {
+		if card.ID == "code.edit" {
+			foundCodeEdit = true
+			if card.Curation.Status != "curated" || card.Curation.RiskClass != "workspace_mutation" {
+				t.Fatalf("code.edit curation = %+v, want curated workspace_mutation", card.Curation)
+			}
+		}
+		if card.ID == "project_status" {
+			t.Fatalf("curated capabilities output included uncurated project_status: %s", listOutput.String())
+		}
+	}
+	if !foundCodeEdit {
+		t.Fatalf("curated capabilities output = %s, want code.edit", listOutput.String())
+	}
+}
+
+func TestRunCapabilitiesShowIncludesCurationJSON(t *testing.T) {
+	t.Parallel()
+
+	root := testRepoRoot(t)
+
+	var showOutput bytes.Buffer
+	if err := Run(context.Background(), root, []string{"capabilities", "show", "code.edit", "--json"}, strings.NewReader(""), &showOutput); err != nil {
+		t.Fatalf("Run(capabilities show code.edit --json) error = %v\n%s", err, showOutput.String())
+	}
+
+	var showPayload struct {
+		Capability struct {
+			ID       string `json:"id"`
+			Curation struct {
+				Status       string `json:"status"`
+				QualityLevel string `json:"quality_level"`
+				RiskClass    string `json:"risk_class"`
+			} `json:"curation"`
+		} `json:"capability"`
+	}
+	if err := json.Unmarshal(showOutput.Bytes(), &showPayload); err != nil {
+		t.Fatalf("capabilities show code.edit json = %v\n%s", err, showOutput.String())
+	}
+	if showPayload.Capability.ID != "code.edit" {
+		t.Fatalf("capability id = %q, want code.edit", showPayload.Capability.ID)
+	}
+	if showPayload.Capability.Curation.Status != "curated" || showPayload.Capability.Curation.QualityLevel != "runtime_proven" || showPayload.Capability.Curation.RiskClass != "workspace_mutation" {
+		t.Fatalf("code.edit curation = %+v, want curated runtime_proven workspace_mutation", showPayload.Capability.Curation)
+	}
+}
+
 func TestRunIntakeRawCreateListShowDoesNotCreateTask(t *testing.T) {
 	t.Parallel()
 
