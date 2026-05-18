@@ -1,6 +1,10 @@
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+)
 
 var (
 	colorHeader = lipgloss.AdaptiveColor{Dark: "#58a6ff", Light: "#0969da"}
@@ -35,14 +39,17 @@ func badgeStyle(bg lipgloss.TerminalColor) lipgloss.Style {
 }
 
 func badgeForStatus(status string) string {
-	switch status {
-	case "running", "open", "ready", "active":
-		return badgeStyle(colorGreen).Render("RUNNING")
-	case "blocked", "pending", "warning":
+	s := strings.ToLower(strings.TrimSpace(status))
+	switch s {
+	case "running", "open", "ready", "active", "queued", "new", "in_progress":
+		return badgeStyle(colorGreen).Render("OPEN")
+	case "blocked", "pending", "waiting", "warning", "stalled", "paused":
 		return badgeStyle(colorYellow).Render("BLOCKED")
-	case "failed", "incident", "error":
+	case "failed", "incident", "error", "errored", "canceled", "cancelled", "timeout", "dead":
 		return badgeStyle(colorRed).Render("FAILED")
+	case "completed", "done", "success", "resolved", "closed":
+		return badgeStyle(colorGreen).Render("DONE")
 	default:
-		return badgeStyle(colorGray).Render("UNKNOWN")
+		return badgeStyle(colorGray).Render(strings.ToUpper(truncateWidth(s, 7)))
 	}
 }
