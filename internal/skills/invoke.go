@@ -43,7 +43,7 @@ func (service Service) Invoke(ctx context.Context, request InvokeRequest) (_ Inv
 		})
 	}()
 
-	lock, err := acquireSkillRegistryLock(ctx, service.RepoRoot, registryLockShared)
+	lock, err := acquireSkillRegistryLock(ctx, service.lockRoot(), service.RepoRoot, registryLockShared)
 	if err != nil {
 		return InvokeResponse{}, err
 	}

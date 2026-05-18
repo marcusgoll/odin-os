@@ -408,6 +408,7 @@ func runDesignInvoke(ctx context.Context, app bootstrap.App, skillKey string, ar
 
 	service := skills.Service{
 		RepoRoot:             app.RepoRoot,
+		LockRoot:             filepath.Join(app.RuntimeRoot, "state", "cache", "skills"),
 		TransitionAuthorizer: projects.Service{Store: app.Store},
 	}
 	if err := assertDesignSkillExists(ctx, service, skillKey); err != nil {

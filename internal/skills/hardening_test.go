@@ -31,6 +31,25 @@ func TestCreateWaitsForRegistryMutationLock(t *testing.T) {
 	}
 }
 
+func TestAcquireSkillRegistryLockUsesConfiguredLockRoot(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	lockRoot := filepath.Join(t.TempDir(), "runtime", "skills")
+	lock, err := acquireSkillRegistryLock(context.Background(), lockRoot, repoRoot, registryLockShared)
+	if err != nil {
+		t.Fatalf("acquireSkillRegistryLock() error = %v", err)
+	}
+	defer lock.Release()
+
+	if lock.path != filepath.Join(lockRoot, ".skill-mutations.lock") {
+		t.Fatalf("lock path = %q, want runtime lock root", lock.path)
+	}
+	if _, err := os.Stat(filepath.Join(repoRoot, "registry", ".skill-mutations.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repo registry lock stat error = %v, want missing repo lock file", err)
+	}
+}
+
 func TestCreateEmitsLifecycleEvent(t *testing.T) {
 	t.Parallel()
 

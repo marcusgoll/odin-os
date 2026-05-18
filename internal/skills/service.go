@@ -25,6 +25,7 @@ var (
 
 type Service struct {
 	RepoRoot               string
+	LockRoot               string
 	Observer               Observer
 	TransitionAuthorizer   TransitionAuthorizer
 	ReviewArtifactRecorder ReviewArtifactRecorder
@@ -48,7 +49,7 @@ func (service Service) List(ctx context.Context) (_ []Skill, err error) {
 		})
 	}()
 
-	lock, err := acquireSkillRegistryLock(ctx, service.RepoRoot, registryLockShared)
+	lock, err := acquireSkillRegistryLock(ctx, service.lockRoot(), service.RepoRoot, registryLockShared)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +87,7 @@ func (service Service) Get(ctx context.Context, key string) (_ Skill, err error)
 		})
 	}()
 
-	lock, err := acquireSkillRegistryLock(ctx, service.RepoRoot, registryLockShared)
+	lock, err := acquireSkillRegistryLock(ctx, service.lockRoot(), service.RepoRoot, registryLockShared)
 	if err != nil {
 		return Skill{}, err
 	}
@@ -106,7 +107,7 @@ func (service Service) Create(ctx context.Context, spec SkillSpec) (_ Skill, err
 		service.recordEvent(ctx, service.eventFromSpec(OperationCreate, time.Since(start), spec, err))
 	}()
 
-	lock, err := acquireSkillRegistryLock(ctx, service.RepoRoot, registryLockExclusive)
+	lock, err := acquireSkillRegistryLock(ctx, service.lockRoot(), service.RepoRoot, registryLockExclusive)
 	if err != nil {
 		return Skill{}, err
 	}
@@ -163,7 +164,7 @@ func (service Service) Update(ctx context.Context, key string, spec SkillSpec) (
 		return Skill{}, fmt.Errorf("skill key %q does not match target %q", spec.Key, key)
 	}
 
-	lock, err := acquireSkillRegistryLock(ctx, service.RepoRoot, registryLockExclusive)
+	lock, err := acquireSkillRegistryLock(ctx, service.lockRoot(), service.RepoRoot, registryLockExclusive)
 	if err != nil {
 		return Skill{}, err
 	}
@@ -218,7 +219,7 @@ func (service Service) Delete(ctx context.Context, key string) (err error) {
 		})
 	}()
 
-	lock, err := acquireSkillRegistryLock(ctx, service.RepoRoot, registryLockExclusive)
+	lock, err := acquireSkillRegistryLock(ctx, service.lockRoot(), service.RepoRoot, registryLockExclusive)
 	if err != nil {
 		return err
 	}
