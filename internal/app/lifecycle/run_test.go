@@ -824,6 +824,25 @@ func TestRunTUIMissingPrometheusStillRendersOverviewPanels(t *testing.T) {
 	}
 }
 
+func TestParseTUITmuxAgentRowsReportsOdinSessions(t *testing.T) {
+	rows := parseTUITmuxAgentRows(strings.Join([]string{
+		"system-shell|0|bash|/tmp",
+		"odin-worker-4|0|codex|/home/orchestrator/odin-os",
+		"odin-qa-lead-1|1|bash|/home/orchestrator",
+		"odin-worker-4|0|vim|/home/orchestrator/odin-os",
+	}, "\n"), 2)
+
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want 2 Odin tmux sessions", rows)
+	}
+	if rows[0].Name != "odin-qa-lead-1" || rows[0].Status != "attached" || rows[0].Project != "orchestrator" || !strings.Contains(rows[0].Task, "role=qa-lead-1") || !strings.Contains(rows[0].Task, "command=bash") {
+		t.Fatalf("rows[0] = %+v, want attached qa lead session details", rows[0])
+	}
+	if rows[1].Name != "odin-worker-4" || rows[1].Status != "detached" || rows[1].Project != "odin-os" || !strings.Contains(rows[1].Task, "role=worker-4") || !strings.Contains(rows[1].Task, "command=codex") {
+		t.Fatalf("rows[1] = %+v, want detached worker session details", rows[1])
+	}
+}
+
 func TestRunTUIOnceIncludesStoreBackedVisualPanels(t *testing.T) {
 	root := testRepoRoot(t)
 

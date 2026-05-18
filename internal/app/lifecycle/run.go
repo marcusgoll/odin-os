@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -714,6 +715,9 @@ func (provider tuiModelProvider) EnrichModel(ctx context.Context, model *tui.Mod
 			break
 		}
 	}
+	if len(model.Agents) < 6 {
+		model.Agents = append(model.Agents, listTUITmuxAgentRows(ctx, 6-len(model.Agents))...)
+	}
 
 	flows, err := listTUIFlowRows(ctx, provider.app.Store.DB())
 	if err != nil {
@@ -901,6 +905,101 @@ func tuiAutomationTriggerDueStatus(trigger sqlite.AutomationTrigger, now time.Ti
 		return "waiting"
 	}
 	return "due"
+}
+
+func listTUITmuxAgentRows(ctx context.Context, limit int) []tui.AgentRow {
+	if limit <= 0 {
+		return nil
+	}
+	tmuxCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancel()
+
+	output, err := exec.CommandContext(
+		tmuxCtx,
+		"tmux",
+		"list-panes",
+		"-a",
+		"-F",
+		"#{session_name}|#{session_attached}|#{pane_current_command}|#{pane_current_path}",
+	).Output()
+	if err != nil {
+		return nil
+	}
+	return parseTUITmuxAgentRows(string(output), limit)
+}
+
+func parseTUITmuxAgentRows(output string, limit int) []tui.AgentRow {
+	if limit <= 0 {
+		return nil
+	}
+	type paneRow struct {
+		session  string
+		attached string
+		command  string
+		cwd      string
+	}
+	bySession := map[string]paneRow{}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 4)
+		if len(parts) != 4 {
+			continue
+		}
+		session := strings.TrimSpace(parts[0])
+		if !strings.HasPrefix(session, "odin-") {
+			continue
+		}
+		if _, exists := bySession[session]; exists {
+			continue
+		}
+		bySession[session] = paneRow{
+			session:  session,
+			attached: strings.TrimSpace(parts[1]),
+			command:  strings.TrimSpace(parts[2]),
+			cwd:      strings.TrimSpace(parts[3]),
+		}
+	}
+	sessions := make([]string, 0, len(bySession))
+	for session := range bySession {
+		sessions = append(sessions, session)
+	}
+	sort.Strings(sessions)
+	if len(sessions) > limit {
+		sessions = sessions[:limit]
+	}
+	rows := make([]tui.AgentRow, 0, len(sessions))
+	for _, session := range sessions {
+		pane := bySession[session]
+		status := "detached"
+		if pane.attached != "0" && pane.attached != "" {
+			status = "attached"
+		}
+		project := "tmux"
+		if pane.cwd != "" {
+			project = filepath.Base(pane.cwd)
+		}
+		role := strings.TrimPrefix(session, "odin-")
+		taskParts := []string{}
+		if role != "" {
+			taskParts = append(taskParts, "role="+role)
+		}
+		if pane.command != "" {
+			taskParts = append(taskParts, "command="+pane.command)
+		}
+		if pane.cwd != "" {
+			taskParts = append(taskParts, "cwd="+pane.cwd)
+		}
+		rows = append(rows, tui.AgentRow{
+			Name:    session,
+			Task:    strings.Join(taskParts, " "),
+			Project: project,
+			Status:  status,
+		})
+	}
+	return rows
 }
 
 func listTUIFlowRows(ctx context.Context, db *sql.DB) ([]tui.FlowRow, error) {
