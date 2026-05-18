@@ -449,3 +449,47 @@ func renderCompanions(view overview.View, width, height int) string {
 	lines = append(lines, t.Render())
 	return strings.Join(lines, "\n")
 }
+
+func renderReviewQueue(view overview.View, width, height int) string {
+	q := view.ReviewQueue
+	if height == 1 {
+		return dimStyle().Render(fmt.Sprintf(
+			"Review Queue: %d total (%d intake, %d goals, %d approvals, %d knowledge, %d skills, %d failed)",
+			q.TotalCount, q.IntakeCount, q.GoalCount, q.ApprovalCount, q.KnowledgeCount, q.SkillArtifactCount, q.FailedWorkCount,
+		))
+	}
+
+	var lines []string
+	lines = append(lines, titleStyle().Render("Review Queue"))
+	lines = append(lines, dimStyle().Render(fmt.Sprintf(
+		"total=%d intake=%d goals=%d approvals=%d knowledge=%d skills=%d failed=%d",
+		q.TotalCount, q.IntakeCount, q.GoalCount, q.ApprovalCount, q.KnowledgeCount, q.SkillArtifactCount, q.FailedWorkCount,
+	)))
+	return strings.Join(lines, "\n")
+}
+
+func renderSystem(view overview.View, width, height int) string {
+	cat := view.CapabilityCatalog
+	mem := view.Memory
+	triggers := view.AutomationTriggers
+	notif := view.Notifications
+
+	if height == 1 {
+		return dimStyle().Render(fmt.Sprintf(
+			"System: %d skills, %d workflows, %d tools · %d memories · %d triggers · %d unread",
+			cat.SkillCount, cat.WorkflowCount, cat.ToolCount, mem.Count, len(triggers.Items), notif.InAppUnreadCount,
+		))
+	}
+
+	var lines []string
+	lines = append(lines, titleStyle().Render("System"))
+	lines = append(lines, dimStyle().Render(fmt.Sprintf(
+		"catalog: %d agents, %d skills, %d workflows, %d commands, %d tools",
+		cat.AgentDefinitionCount, cat.SkillCount, cat.WorkflowCount, cat.CommandCount, cat.ToolCount,
+	)))
+	lines = append(lines, dimStyle().Render(fmt.Sprintf(
+		"memory: %d items · triggers: %d enabled · notifications: %d unread · devices: %d",
+		mem.Count, len(triggers.Items), notif.InAppUnreadCount, notif.ActiveDeviceCount,
+	)))
+	return strings.Join(lines, "\n")
+}

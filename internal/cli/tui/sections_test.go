@@ -375,3 +375,29 @@ func TestRenderCompanionsTable(t *testing.T) {
 		t.Fatalf("missing companion: %q", out)
 	}
 }
+
+func TestRenderReviewQueue(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderReviewQueue(view, 80, 1)
+	if !strings.Contains(out, "Review Queue:") {
+		t.Fatalf("review queue = %q", out)
+	}
+	out = renderReviewQueue(view, 80, 3)
+	if !strings.Contains(out, "Review Queue") {
+		t.Fatalf("expanded review queue missing title: %q", out)
+	}
+}
+
+func TestRenderSystem(t *testing.T) {
+	t.Parallel()
+	view := sampleOverview()
+	out := renderSystem(view, 80, 1)
+	if !strings.Contains(out, "skills") {
+		t.Fatalf("system = %q", out)
+	}
+	out = renderSystem(view, 80, 3)
+	if !strings.Contains(out, "System") {
+		t.Fatalf("expanded system missing title: %q", out)
+	}
+}
