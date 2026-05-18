@@ -9536,6 +9536,9 @@ func TestNewJobServiceIncludesSupervisor(t *testing.T) {
 	if service.PromptTemplateName != "" {
 		t.Fatalf("newJobService() PromptTemplateName = %q, want empty for unconfigured app", service.PromptTemplateName)
 	}
+	if service.SkillInvocations == nil {
+		t.Fatal("newJobService() SkillInvocations = nil, want served queue executor to run skill_invocation work via skill runner")
+	}
 }
 
 func TestNewJobServicePropagatesPromptConfiguration(t *testing.T) {
