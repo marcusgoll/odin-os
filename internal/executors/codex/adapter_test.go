@@ -215,6 +215,111 @@ func TestHeadlessRunTaskTreatsExactCommandTextAsPromptData(t *testing.T) {
 	}
 }
 
+func TestHeadlessRunTaskFailsWhenIsolationRequiredWithoutWorktreePath(t *testing.T) {
+	t.Setenv("ODIN_CODEX_DRIVER", "")
+
+	_, err := NewHeadlessWithRepoRoot(fixtureRepoRoot()).RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"requires_isolated_worktree": "true",
+			"repo_root":                  fixtureRepoRoot(),
+			"sandbox_mode":               "workspace-write",
+			"production_access":          "none",
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "isolated worktree required") {
+		t.Fatalf("RunTask() error = %v, want isolated worktree required", err)
+	}
+}
+
+func TestHeadlessRunTaskFailsWhenIsolationRequiredUsesRepoRootAsWorktree(t *testing.T) {
+	t.Setenv("ODIN_CODEX_DRIVER", "")
+	repoRoot := fixtureRepoRoot()
+
+	_, err := NewHeadlessWithRepoRoot(repoRoot).RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"requires_isolated_worktree": "true",
+			"repo_root":                  repoRoot,
+			"worktree_path":              repoRoot,
+			"sandbox_mode":               "workspace-write",
+			"production_access":          "none",
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "isolated worktree required") {
+		t.Fatalf("RunTask() error = %v, want isolated worktree required", err)
+	}
+}
+
+func TestHeadlessRunTaskFailsWhenIsolationRequiredUsesSymlinkToRepoRootAsWorktree(t *testing.T) {
+	t.Setenv("ODIN_CODEX_DRIVER", "")
+	repoRoot := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatalf("MkdirAll(repo) error = %v", err)
+	}
+	worktreePath := filepath.Join(t.TempDir(), "repo-link")
+	if err := os.Symlink(repoRoot, worktreePath); err != nil {
+		t.Fatalf("Symlink(repo) error = %v", err)
+	}
+
+	_, err := NewHeadlessWithRepoRoot(repoRoot).RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"requires_isolated_worktree": "true",
+			"repo_root":                  repoRoot,
+			"worktree_path":              worktreePath,
+			"sandbox_mode":               "workspace-write",
+			"production_access":          "none",
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "isolated worktree required") {
+		t.Fatalf("RunTask() error = %v, want isolated worktree required", err)
+	}
+}
+
+func TestHeadlessRunTaskFailsOnDangerFullAccessSandboxMode(t *testing.T) {
+	t.Setenv("ODIN_CODEX_DRIVER", "")
+
+	_, err := NewHeadlessWithRepoRoot(fixtureRepoRoot()).RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"sandbox_mode": "danger-full-access",
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "danger-full-access") {
+		t.Fatalf("RunTask() error = %v, want danger-full-access rejection", err)
+	}
+}
+
+func TestHeadlessRunTaskFailsOnProductionAccess(t *testing.T) {
+	t.Setenv("ODIN_CODEX_DRIVER", "")
+
+	_, err := NewHeadlessWithRepoRoot(fixtureRepoRoot()).RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"production_access": "write",
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "production access") {
+		t.Fatalf("RunTask() error = %v, want production access rejection", err)
+	}
+}
+
 func TestHeadlessRunTaskUsesLegacyDriverWhenExplicitDriverConfigured(t *testing.T) {
 	tracePath := filepath.Join(t.TempDir(), "legacy-request.json")
 	driverPath := writeExecutable(t, "legacy-driver.sh", `#!/usr/bin/env bash
@@ -269,6 +374,124 @@ PY
 	}
 	if got := request["prompt"]; got != "say ready" {
 		t.Fatalf("legacy request prompt = %v, want say ready", got)
+	}
+}
+
+func TestHeadlessRunTaskUsesLeasedWorktree(t *testing.T) {
+	tracePath := filepath.Join(t.TempDir(), "json-driver-cwd.json")
+	driverPath := writeExecutable(t, "json-driver.sh", `#!/usr/bin/env bash
+set -euo pipefail
+request="$(cat)"
+python3 - `+shellQuote(tracePath)+` "$request" <<'PY'
+import json
+import os
+import sys
+
+trace_path = sys.argv[1]
+request = json.loads(sys.argv[2])
+if request.get("action") == "health":
+    print(json.dumps({"status": "healthy", "details": "json driver ready"}))
+elif request.get("action") == "run":
+    with open(trace_path, "w", encoding="utf-8") as handle:
+        json.dump({"cwd": os.getcwd()}, handle)
+    print(json.dumps({"status": "completed", "output": "json ready", "metadata": {"driver": "json"}}))
+else:
+    raise SystemExit("unexpected action")
+PY
+`)
+	t.Setenv("ODIN_CODEX_DRIVER", driverPath)
+	repoRoot, worktreePath := createRepoAndWorktreeDirs(t)
+
+	result, err := NewHeadless().RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"requires_isolated_worktree": "true",
+			"repo_root":                  repoRoot,
+			"worktree_path":              worktreePath,
+			"branch_name":                "worker/runtime-smoke",
+			"sandbox_mode":               "workspace-write",
+			"production_access":          "none",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunTask() error = %v", err)
+	}
+	if result.Output != "json ready" {
+		t.Fatalf("Output = %q, want json ready", result.Output)
+	}
+
+	trace, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("ReadFile(trace) error = %v", err)
+	}
+	var payload struct {
+		CWD string `json:"cwd"`
+	}
+	if err := json.Unmarshal(trace, &payload); err != nil {
+		t.Fatalf("Unmarshal(trace) error = %v", err)
+	}
+	if filepath.Clean(payload.CWD) != filepath.Clean(worktreePath) {
+		t.Fatalf("driver cwd = %q, want worktree %q", payload.CWD, worktreePath)
+	}
+}
+
+func TestHeadlessRunTaskUsesLeasedWorktreeLegacyDriver(t *testing.T) {
+	tracePath := filepath.Join(t.TempDir(), "legacy-driver-cwd.json")
+	driverPath := writeExecutable(t, "legacy-cwd-driver.sh", `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${ODIN_CODEX_DRIVER_ACTION:-}" != "run" ]]; then
+  exit 1
+fi
+cat >/dev/null
+python3 - `+shellQuote(tracePath)+` <<'PY'
+import json
+import os
+import sys
+
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump({"cwd": os.getcwd()}, handle)
+print(json.dumps({"status": "completed", "output": "legacy ready", "metadata": {"driver": "legacy"}}))
+PY
+`)
+	t.Setenv("ODIN_CODEX_DRIVER", driverPath)
+	repoRoot, worktreePath := createRepoAndWorktreeDirs(t)
+
+	result, err := NewHeadless().RunTask(context.Background(), contract.TaskSpec{
+		ID:     "runtime-smoke",
+		Kind:   contract.TaskKindGeneral,
+		Scope:  "project",
+		Prompt: "say ready",
+		Metadata: map[string]string{
+			"requires_isolated_worktree": "true",
+			"repo_root":                  repoRoot,
+			"worktree_path":              worktreePath,
+			"branch_name":                "worker/runtime-smoke",
+			"sandbox_mode":               "workspace-write",
+			"production_access":          "none",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunTask() error = %v", err)
+	}
+	if result.Output != "legacy ready" {
+		t.Fatalf("Output = %q, want legacy ready", result.Output)
+	}
+
+	trace, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("ReadFile(trace) error = %v", err)
+	}
+	var payload struct {
+		CWD string `json:"cwd"`
+	}
+	if err := json.Unmarshal(trace, &payload); err != nil {
+		t.Fatalf("Unmarshal(trace) error = %v", err)
+	}
+	if filepath.Clean(payload.CWD) != filepath.Clean(worktreePath) {
+		t.Fatalf("legacy driver cwd = %q, want worktree %q", payload.CWD, worktreePath)
 	}
 }
 
@@ -426,6 +649,20 @@ func TestHeadlessRunTaskBoundsLongArtifactFilename(t *testing.T) {
 
 func fixtureRepoRoot() string {
 	return filepath.Clean(filepath.Join("..", "..", ".."))
+}
+
+func createRepoAndWorktreeDirs(t *testing.T) (string, string) {
+	t.Helper()
+
+	baseDir := t.TempDir()
+	repoRoot := filepath.Join(baseDir, "repo")
+	worktreePath := filepath.Join(baseDir, "worktree")
+	for _, path := range []string{repoRoot, worktreePath} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatalf("MkdirAll(%s) error = %v", path, err)
+		}
+	}
+	return repoRoot, worktreePath
 }
 
 func writeExecutable(t *testing.T, name string, content string) string {

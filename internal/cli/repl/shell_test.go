@@ -1028,6 +1028,83 @@ func TestShellRunsShowIncludesRunArtifacts(t *testing.T) {
 	}
 }
 
+func TestShellRunsShowIncludesSandboxExecutorEvidence(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	env := newTestEnvironment(t)
+	shell, err := New(env)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	project, err := env.Store.CreateProject(ctx, sqlite.CreateProjectParams{
+		Key:           "alpha",
+		Name:          "Alpha",
+		Scope:         "project",
+		GitRoot:       "/tmp/alpha",
+		DefaultBranch: "main",
+		ManifestPath:  "config/projects.yaml",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject(alpha) error = %v", err)
+	}
+	task, err := env.Store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "sandbox-evidence-task",
+		Title:       "Sandbox evidence task",
+		Status:      "completed",
+		Scope:       "project",
+		RequestedBy: "operator",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	run, err := env.Store.StartRun(ctx, sqlite.StartRunParams{
+		TaskID:   task.ID,
+		Executor: "codex",
+		Attempt:  1,
+		Status:   "completed",
+	})
+	if err != nil {
+		t.Fatalf("StartRun() error = %v", err)
+	}
+	const evidenceJSON = `{"requires_isolated_worktree":"true","sandbox_mode":"workspace-write","production_access":"none","worktree_lease_id":"42","worktree_path":"/tmp/odin/worktree","branch_name":"odin/task-42"}`
+	if _, err := env.Store.RecordRunArtifact(ctx, sqlite.RecordRunArtifactParams{
+		RunID:        run.ID,
+		ArtifactType: "executor_evidence",
+		Summary:      "executor evidence",
+		DetailsJSON:  evidenceJSON,
+	}); err != nil {
+		t.Fatalf("RecordRunArtifact() error = %v", err)
+	}
+
+	var output bytes.Buffer
+	if err := shell.HandleLine(ctx, "/project alpha", &output); err != nil {
+		t.Fatalf("HandleLine(/project alpha) error = %v", err)
+	}
+	output.Reset()
+	if err := shell.HandleLine(ctx, fmt.Sprintf("/runs show %d", run.ID), &output); err != nil {
+		t.Fatalf("HandleLine(/runs show) error = %v", err)
+	}
+
+	details := output.String()
+	for _, want := range []string{
+		"artifact=executor_evidence",
+		"summary=executor evidence",
+		`"requires_isolated_worktree":"true"`,
+		`"sandbox_mode":"workspace-write"`,
+		`"production_access":"none"`,
+		`"worktree_lease_id":"42"`,
+		`"worktree_path":"/tmp/odin/worktree"`,
+		`"branch_name":"odin/task-42"`,
+	} {
+		if !strings.Contains(details, want) {
+			t.Fatalf("details = %q, want substring %q", details, want)
+		}
+	}
+}
+
 func TestShellRunsShowIncludesFailureAnalysis(t *testing.T) {
 	t.Parallel()
 

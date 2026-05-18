@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -722,9 +723,7 @@ func (service Service) ExecuteNextQueued(ctx context.Context) error {
 		return service.interruptDispatch(ctx, run.ID)
 	}
 
-	spec.Metadata["branch_name"] = assignment.BranchName
-	spec.Metadata["repo_root"] = assignment.RepoRoot
-	spec.Metadata["worktree_path"] = assignment.WorktreePath
+	applySandboxMetadata(spec.Metadata, sandboxMetadataForAssignment(manifest, task, assignment))
 	service.addRuntimeRootMetadata(spec.Metadata)
 	if _, err := service.applyLatestTaskIntakeMetadata(ctx, task.ID, spec.Metadata); err != nil {
 		return err
@@ -1351,14 +1350,12 @@ func (service Service) executeDispatchedRun(ctx context.Context, taskID int64, a
 		Prompt:       task.Title,
 		Requirements: requirementsForRouting(intent),
 		Metadata: map[string]string{
-			"project_key":   project.Key,
-			"task_id":       fmt.Sprintf("%d", task.ID),
-			"run_id":        fmt.Sprintf("%d", run.ID),
-			"repo_root":     assignment.RepoRoot,
-			"worktree_path": assignment.WorktreePath,
-			"branch_name":   assignment.BranchName,
+			"project_key": project.Key,
+			"task_id":     fmt.Sprintf("%d", task.ID),
+			"run_id":      fmt.Sprintf("%d", run.ID),
 		},
 	}
+	applySandboxMetadata(spec.Metadata, sandboxMetadataForAssignment(manifest, task, assignment))
 	service.addRuntimeRootMetadata(spec.Metadata)
 	if metadata, err := service.loadModelRoutingArtifactMetadata(ctx, run.ID); err != nil {
 		return RunExecutionOutcome{}, err
@@ -1562,9 +1559,7 @@ func (service Service) ExecuteTaskWithRequest(ctx context.Context, taskID int64,
 		run = claimedRun
 	}
 
-	spec.Metadata["branch_name"] = assignment.BranchName
-	spec.Metadata["repo_root"] = assignment.RepoRoot
-	spec.Metadata["worktree_path"] = assignment.WorktreePath
+	applySandboxMetadata(spec.Metadata, sandboxMetadataForAssignment(manifest, task, assignment))
 	service.addRuntimeRootMetadata(spec.Metadata)
 	if service.PromptRenderer != nil && strings.TrimSpace(request.PromptOverride) == "" {
 		renderedPrompt, err := service.renderPrompt(ctx, spec, task)
@@ -2550,15 +2545,6 @@ func (service Service) admitDirectTask(ctx context.Context, task sqlite.Task, pr
 		}, nil
 	}
 
-	if intent.Mutating && mutationRequiresIsolatedWorktree(manifest) {
-		return admissionDecision{
-			Outcome:       admissionBlocked,
-			BlockedReason: "mutation_requires_isolated_worktree",
-			LastError:     fmt.Sprintf("policy_denied: project %q requires an isolated task worktree before mutation", manifest.Key),
-			FailureCode:   recovery.FailureCodeWorkspacePolicyDenied,
-		}, nil
-	}
-
 	return admissionDecision{Outcome: admissionDispatchable}, nil
 }
 
@@ -2655,6 +2641,9 @@ func (service Service) prepareLease(ctx context.Context, task sqlite.Task, proje
 	if !intent.Mutating && assignment.RepoRoot == "" {
 		assignment.RepoRoot = project.GitRoot
 	}
+	if !intent.Mutating && assignment.BranchName == "" {
+		assignment.BranchName = project.DefaultBranch
+	}
 	if intent.Mutating && assignment.WorktreePath == project.GitRoot {
 		return leases.Assignment{}, admissionDecision{
 			Outcome:     admissionFailed,
@@ -2673,6 +2662,50 @@ func assignmentFromActiveLease(lease sqlite.WorktreeLease) leases.Assignment {
 		WorktreePath: lease.WorktreePath,
 		RepoRoot:     lease.RepoRoot,
 		Reused:       true,
+	}
+}
+
+func sandboxMetadataForAssignment(manifest projects.Manifest, task sqlite.Task, assignment leases.Assignment) map[string]string {
+	metadata := map[string]string{
+		"production_access": "none",
+	}
+	if strings.TrimSpace(assignment.RepoRoot) != "" {
+		metadata["repo_root"] = strings.TrimSpace(assignment.RepoRoot)
+	}
+	if strings.TrimSpace(assignment.WorktreePath) != "" {
+		metadata["worktree_path"] = strings.TrimSpace(assignment.WorktreePath)
+	}
+	if strings.TrimSpace(assignment.BranchName) != "" {
+		metadata["branch_name"] = strings.TrimSpace(assignment.BranchName)
+	}
+
+	intent := resolveTaskExecutionIntent(manifest, task)
+	if !intent.Mutating || !mutationRequiresIsolatedWorktree(manifest) {
+		return metadata
+	}
+
+	metadata["requires_isolated_worktree"] = "true"
+	metadata["sandbox_mode"] = "workspace-write"
+	if assignment.LeaseID != nil && *assignment.LeaseID != 0 {
+		metadata["worktree_lease_id"] = strconv.FormatInt(*assignment.LeaseID, 10)
+	}
+	mode := strings.TrimSpace(assignment.Mode)
+	if mode == "" {
+		mode = "mutable"
+	}
+	metadata["worktree_lease_mode"] = mode
+	return metadata
+}
+
+func applySandboxMetadata(metadata map[string]string, sandboxMetadata map[string]string) {
+	if metadata == nil {
+		return
+	}
+	for _, key := range []string{"requires_isolated_worktree", "sandbox_mode", "worktree_lease_id", "worktree_lease_mode", "branch_name"} {
+		delete(metadata, key)
+	}
+	for key, value := range sandboxMetadata {
+		metadata[key] = value
 	}
 }
 

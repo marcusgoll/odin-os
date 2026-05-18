@@ -338,6 +338,108 @@ func TestCompanionSwarmViewsReportApprovalAndBudgetBlocks(t *testing.T) {
 	}
 }
 
+func TestListCompanionSwarmViewsIncludesDelegationWorktreeEvidence(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openObservabilityStore(t)
+	defer store.Close()
+
+	workspace, project, initiative, companion := seedCompanionSwarmState(t, ctx, store)
+
+	parentTask, err := store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:    project.ID,
+		Key:          "sandbox-swarm",
+		Title:        "Sandbox companion swarm",
+		Status:       "running",
+		Scope:        "project",
+		RequestedBy:  "operator",
+		WorkspaceID:  &workspace.ID,
+		InitiativeID: &initiative.ID,
+		CompanionID:  &companion.ID,
+		WorkKind:     "delivery",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask(parent) error = %v", err)
+	}
+	childTask, err := store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "sandbox-child",
+		Title:       "Sandbox child task",
+		Status:      "completed",
+		Scope:       parentTask.Scope,
+		RequestedBy: "supervisor",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask(child) error = %v", err)
+	}
+	childRun, err := store.StartRun(ctx, sqlite.StartRunParams{
+		TaskID:     childTask.ID,
+		Executor:   "codex",
+		Attempt:    1,
+		Status:     "completed",
+		TaskStatus: "completed",
+	})
+	if err != nil {
+		t.Fatalf("StartRun(child) error = %v", err)
+	}
+	lease, err := store.CreateWorktreeLease(ctx, sqlite.CreateWorktreeLeaseParams{
+		ProjectID:    project.ID,
+		TaskID:       childTask.ID,
+		RunID:        childRun.ID,
+		Mode:         "mutable",
+		BranchName:   "odin/swarm/sandbox-child",
+		WorktreePath: "/tmp/odin/swarm/sandbox-child",
+		RepoRoot:     project.GitRoot,
+		State:        "released",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktreeLease() error = %v", err)
+	}
+	delegation, err := store.CreateDelegation(ctx, sqlite.CreateDelegationParams{
+		ParentTaskID:    parentTask.ID,
+		ProjectID:       project.ID,
+		Scope:           parentTask.Scope,
+		DelegationKey:   "sandbox-build",
+		Role:            "builder",
+		ActionClass:     "mutation",
+		ActionKey:       "build",
+		MutationMode:    "mutation",
+		Status:          "completed",
+		ConvergenceMode: "merge",
+		ArtifactTarget:  "branch",
+		Executor:        "codex",
+		WorktreeLeaseID: &lease.ID,
+		BranchName:      lease.BranchName,
+		DetailsJSON:     `{"objective":"implement sandbox swarm","swarm":{"requested_budget":1,"max_children":1}}`,
+	})
+	if err != nil {
+		t.Fatalf("CreateDelegation() error = %v", err)
+	}
+	if _, err := store.AttachDelegationChildTask(ctx, sqlite.AttachDelegationChildTaskParams{
+		DelegationID: delegation.ID,
+		ChildTaskID:  childTask.ID,
+		ChildRunID:   &childRun.ID,
+	}); err != nil {
+		t.Fatalf("AttachDelegationChildTask() error = %v", err)
+	}
+
+	views, err := projections.ListCompanionSwarmViews(ctx, store.DB(), workspace.Key)
+	if err != nil {
+		t.Fatalf("ListCompanionSwarmViews() error = %v", err)
+	}
+	if len(views) != 1 {
+		t.Fatalf("swarm views len = %d, want 1", len(views))
+	}
+	view := views[0]
+	if len(view.WorktreeLeaseIDs) != 1 || view.WorktreeLeaseIDs[0] != lease.ID {
+		t.Fatalf("WorktreeLeaseIDs = %+v, want [%d]", view.WorktreeLeaseIDs, lease.ID)
+	}
+	if len(view.BranchNames) != 1 || view.BranchNames[0] != lease.BranchName {
+		t.Fatalf("BranchNames = %+v, want [%s]", view.BranchNames, lease.BranchName)
+	}
+}
+
 func TestAgendaViewIncludesCompanionOwnedSwarms(t *testing.T) {
 	t.Parallel()
 
