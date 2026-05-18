@@ -147,6 +147,10 @@ func (headlessExecutor) Capabilities(context.Context) (contract.Capabilities, er
 }
 
 func (executor headlessExecutor) RunTask(ctx context.Context, spec contract.TaskSpec) (contract.ExecutionResult, error) {
+	if err := validateSandboxMetadata(spec.Metadata); err != nil {
+		return contract.ExecutionResult{}, err
+	}
+
 	if driver, ok := explicitDriverPath(); ok {
 		if _, ok := executor.jsonDriverHealth(ctx, driver); ok {
 			return executor.runJSONDriver(ctx, spec)
@@ -255,6 +259,9 @@ func (executor headlessExecutor) runLegacyDriver(ctx context.Context, driver str
 	defer cancel()
 
 	cmd := exec.CommandContext(driverCtx, driver)
+	if workDir := strings.TrimSpace(spec.Metadata["worktree_path"]); workDir != "" {
+		cmd.Dir = workDir
+	}
 	cmd.Env = drivers.AllowlistedEnvironment("ODIN_CODEX_DRIVER_ACTION=run")
 	cmd.Stdin = bytes.NewReader(payload)
 
@@ -333,6 +340,48 @@ func validateRunStatus(status string) (string, error) {
 	}
 }
 
+func validateSandboxMetadata(metadata map[string]string) error {
+	if strings.EqualFold(strings.TrimSpace(metadata["sandbox_mode"]), "danger-full-access") {
+		return fmt.Errorf("sandbox_mode danger-full-access is not allowed")
+	}
+	if production := strings.TrimSpace(metadata["production_access"]); production != "" && !strings.EqualFold(production, "none") {
+		return fmt.Errorf("production access %q is not allowed", production)
+	}
+	if !strings.EqualFold(strings.TrimSpace(metadata["requires_isolated_worktree"]), "true") {
+		return nil
+	}
+
+	repoRoot := strings.TrimSpace(metadata["repo_root"])
+	worktreePath := strings.TrimSpace(metadata["worktree_path"])
+	if worktreePath == "" {
+		return fmt.Errorf("isolated worktree required: worktree_path is empty")
+	}
+	if repoRoot == "" {
+		return fmt.Errorf("isolated worktree required: repo_root is empty")
+	}
+
+	canonicalRepoRoot, err := canonicalSandboxPath(repoRoot)
+	if err != nil {
+		return fmt.Errorf("isolated worktree required: repo_root cannot be verified: %w", err)
+	}
+	canonicalWorktreePath, err := canonicalSandboxPath(worktreePath)
+	if err != nil {
+		return fmt.Errorf("isolated worktree required: worktree_path cannot be verified: %w", err)
+	}
+	if canonicalWorktreePath == canonicalRepoRoot {
+		return fmt.Errorf("isolated worktree required: worktree_path must differ from repo_root")
+	}
+	return nil
+}
+
+func canonicalSandboxPath(path string) (string, error) {
+	absolute, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(absolute)
+}
+
 func (executor headlessExecutor) invokeDriver(ctx context.Context, request driverRequest) (driverResponse, []byte, error) {
 	driver, ok := executor.driverPath()
 	if !ok {
@@ -347,6 +396,7 @@ func (executor headlessExecutor) invokeDriverPath(ctx context.Context, driver st
 		DriverPath: driver,
 		Label:      "codex",
 		Timeout:    driverTimeout(request.Action),
+		WorkDir:    request.Meta["worktree_path"],
 	}, request, &response)
 	if err != nil {
 		return driverResponse{}, nil, err
@@ -394,7 +444,7 @@ func (executor headlessExecutor) driverPath() (string, bool) {
 	}
 
 	driver := filepath.Join(executor.repoRoot, "scripts", "drivers", "codex-headless.sh")
-	return filepath.Clean(driver), true
+	return absoluteCleanPath(driver), true
 }
 
 func explicitDriverPath() (string, bool) {
@@ -402,7 +452,15 @@ func explicitDriverPath() (string, bool) {
 	if driver == "" {
 		return "", false
 	}
-	return filepath.Clean(driver), true
+	return absoluteCleanPath(driver), true
+}
+
+func absoluteCleanPath(path string) string {
+	absolute, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return absolute
 }
 
 func validateDriverPath(driverPath string) error {
