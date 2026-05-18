@@ -322,22 +322,7 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return commands.RunWorkspace(ctx, app.Store, app.Registry, args[1:], stdout)
 	case "work":
 		return commands.RunWork(ctx, app.Store, app.Registry, app.RegistrySnapshot, args[1:], stdout, commands.WorkOptions{
-			JobService: jobs.Service{
-				Store:              app.Store,
-				RuntimeRoot:        app.RuntimeRoot,
-				Registry:           app.Registry,
-				Executors:          app.Executors,
-				ExecutorConfig:     app.ExecutorConfig,
-				PromptRenderer:     app.PromptRenderer,
-				PromptTemplateName: app.PromptTemplateName,
-				Transitions:        projects.Service{Store: app.Store},
-				Leases: leases.Manager{
-					Store:        app.Store,
-					Git:          gitadapter.Adapter{},
-					WorktreeRoot: worktrees.DefaultRoot(),
-				},
-				Now: time.Now,
-			},
+			JobService: lifecycleWorkJobService(app),
 		})
 	case "scope":
 		return runScope(app, args[1:], stdout)
@@ -416,6 +401,25 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runVerifyBackup(ctx, appbackup.Service{RepoRoot: root, RuntimeRoot: cfg.RuntimeRoot}, args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown command: %s", args[0])
+	}
+}
+
+func lifecycleWorkJobService(app bootstrap.App) jobs.Service {
+	return jobs.Service{
+		Store:              app.Store,
+		RuntimeRoot:        app.RuntimeRoot,
+		Registry:           app.Registry,
+		Executors:          app.Executors,
+		ExecutorConfig:     app.ExecutorConfig,
+		PromptRenderer:     app.PromptRenderer,
+		PromptTemplateName: app.PromptTemplateName,
+		Transitions:        projects.Service{Store: app.Store},
+		Leases: leases.Manager{
+			Store:        app.Store,
+			Git:          gitadapter.Adapter{},
+			WorktreeRoot: worktrees.DefaultRoot(),
+		},
+		Now: time.Now,
 	}
 }
 

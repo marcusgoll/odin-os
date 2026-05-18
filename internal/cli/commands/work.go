@@ -21,7 +21,7 @@ import (
 	trackerintake "odin-os/internal/tracker/intake"
 )
 
-const workUsage = "usage: odin work status [--json]|profiles|start --project <key> --title <text> [--intent <read_only|mutation|governance|destructive>]|intake --project <key> [--dry-run]|reconcile --project <key>|dispatch [--task <id|key>] [--json]|execute --task <id|key> [--json]|retry --task <id|key> [--json]"
+const workUsage = "usage: odin work status [--json]|profiles|start --project <key> --title <text> [--intent <read_only|mutation|governance|destructive>]|intake --project <key> [--dry-run]|reconcile --project <key>|dispatch [--task <id|key>] [--json]|execute --task <id|key> [--json]|retry --task <id|key> [--json]|orchestrate plan --project PROJECT --objective OBJECTIVE [--json]|orchestrate start --from-plan TASK [--json]|orchestrate status --task TASK [--json]|orchestrate review --task TASK [--json]"
 
 var newIntakeTracker = trackerintake.NewGitHubTracker
 
@@ -98,6 +98,8 @@ func RunWork(ctx context.Context, store *sqlite.Store, projectRegistry projects.
 		return runWorkExecute(ctx, store, projectRegistry, args[1:], stdout, options...)
 	case "retry":
 		return runWorkRetry(ctx, store, projectRegistry, args[1:], stdout, options...)
+	case "orchestrate":
+		return runWorkOrchestrate(ctx, store, projectRegistry, args[1:], stdout, options...)
 	default:
 		_, err := fmt.Fprintf(stdout, "unknown work command: %s\n%s\n", args[0], workUsage)
 		return err
