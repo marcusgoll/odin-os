@@ -141,6 +141,10 @@ func TestCFIProsCEOOperatorMapsCFIProsKPIExport(t *testing.T) {
 					{"key": "users_created_today", "value": 2, "unit": "count", "status": "measured"},
 					{"key": "users_onboarded_today", "value": 1, "unit": "count", "status": "measured"},
 					{"key": "students_created_today", "value": 1, "unit": "count", "status": "measured"},
+					{"key": "posthog_gsc_clicks_today", "value": 7, "unit": "count", "status": "measured"},
+					{"key": "posthog_ga4_sessions_today", "value": 19, "unit": "count", "status": "measured"},
+					{"key": "posthog_native_pageviews_today", "value": 31, "unit": "count", "status": "measured"},
+					{"key": "posthog_signup_completed_today", "value": 2, "unit": "count", "status": "measured"},
 					{"key": "aktr_uploads_today", "value": 1, "unit": "count", "status": "measured"},
 					{"key": "aktr_codes_today", "value": 2, "unit": "count", "status": "measured"},
 					{"key": "failed_extractions_today", "value": 1, "unit": "count", "status": "measured"},
@@ -181,10 +185,12 @@ func TestCFIProsCEOOperatorMapsCFIProsKPIExport(t *testing.T) {
 		t.Fatalf("kpi_export_source = %v, want CFIPros export source", kpiTruth["kpi_export_source"])
 	}
 	metrics := kpiTruth["metrics"].([]any)
-	var sawActivation, sawProduct, sawPaid, sawQuality bool
+	var sawAcquisition, sawActivation, sawProduct, sawPaid, sawQuality bool
 	for _, rawMetric := range metrics {
 		metric := rawMetric.(map[string]any)
 		switch metric["key"] {
+		case "acquisition_traffic":
+			sawAcquisition = metric["status"] == "measured" && strings.Contains(metric["value"].(string), "posthog_ga4_sessions_today=19")
 		case "activation_students":
 			sawActivation = metric["status"] == "measured" && strings.Contains(metric["value"].(string), "users_created_today=2")
 		case "product_value_aktr":
@@ -195,7 +201,7 @@ func TestCFIProsCEOOperatorMapsCFIProsKPIExport(t *testing.T) {
 			sawQuality = metric["status"] == "measured" && strings.Contains(metric["value"].(string), "failed_extractions_today=1")
 		}
 	}
-	if !sawActivation || !sawProduct || !sawPaid || !sawQuality {
+	if !sawAcquisition || !sawActivation || !sawProduct || !sawPaid || !sawQuality {
 		t.Fatalf("metrics = %#v, want measured CFIPros export values", metrics)
 	}
 	if response.Output["approval_required"] != true || response.Output["external_side_effect"] != "none" {

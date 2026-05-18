@@ -119,6 +119,16 @@ def normalize_kpi_export(raw_export):
 
     mapped = {}
     group_specs = {
+        "acquisition_traffic": [
+            "posthog_gsc_clicks_today",
+            "posthog_gsc_impressions_today",
+            "posthog_ga4_sessions_today",
+            "posthog_ga4_users_today",
+            "posthog_ga4_page_views_today",
+            "posthog_ga4_conversions_today",
+            "posthog_native_pageviews_today",
+            "posthog_signup_completed_today",
+        ],
         "activation_students": [
             "users_created_today",
             "users_onboarded_today",
