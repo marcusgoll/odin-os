@@ -6590,6 +6590,10 @@ func newJobService(app bootstrap.App) servedJobService {
 				WorktreeRoot: worktrees.DefaultRoot(),
 			},
 			Now: time.Now,
+			SkillInvocations: skillInvocationTaskRunner{
+				app:     app,
+				service: newSkillService(app, nil),
+			},
 		},
 		Supervisor: supervision.Service{
 			Store: app.Store,
