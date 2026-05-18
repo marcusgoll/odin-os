@@ -109,24 +109,26 @@ type AgendaView struct {
 }
 
 type CompanionSwarmView struct {
-	ParentTaskID             int64   `json:"parent_task_id"`
-	ParentTaskKey            string  `json:"parent_task_key"`
-	ProjectKey               string  `json:"project_key"`
-	WorkspaceKey             string  `json:"workspace_key"`
-	InitiativeKey            *string `json:"initiative_key,omitempty"`
-	CompanionKey             *string `json:"companion_key,omitempty"`
-	Title                    string  `json:"title"`
-	Summary                  string  `json:"summary"`
-	Status                   string  `json:"status"`
-	BlockedReason            string  `json:"blocked_reason,omitempty"`
-	TerminalReason           string  `json:"terminal_reason,omitempty"`
-	ConvergenceMode          string  `json:"convergence_mode,omitempty"`
-	RequestedBudget          int     `json:"requested_budget,omitempty"`
-	DelegationCount          int     `json:"delegation_count"`
-	CompletedDelegationCount int     `json:"completed_delegation_count"`
-	ActiveChildRunCount      int     `json:"active_child_run_count"`
-	BacklogCount             int     `json:"backlog_count"`
-	BudgetBacklogCount       int     `json:"budget_backlog_count"`
+	ParentTaskID             int64    `json:"parent_task_id"`
+	ParentTaskKey            string   `json:"parent_task_key"`
+	ProjectKey               string   `json:"project_key"`
+	WorkspaceKey             string   `json:"workspace_key"`
+	InitiativeKey            *string  `json:"initiative_key,omitempty"`
+	CompanionKey             *string  `json:"companion_key,omitempty"`
+	Title                    string   `json:"title"`
+	Summary                  string   `json:"summary"`
+	Status                   string   `json:"status"`
+	BlockedReason            string   `json:"blocked_reason,omitempty"`
+	TerminalReason           string   `json:"terminal_reason,omitempty"`
+	ConvergenceMode          string   `json:"convergence_mode,omitempty"`
+	RequestedBudget          int      `json:"requested_budget,omitempty"`
+	DelegationCount          int      `json:"delegation_count"`
+	CompletedDelegationCount int      `json:"completed_delegation_count"`
+	ActiveChildRunCount      int      `json:"active_child_run_count"`
+	BacklogCount             int      `json:"backlog_count"`
+	BudgetBacklogCount       int      `json:"budget_backlog_count"`
+	WorktreeLeaseIDs         []int64  `json:"worktree_lease_ids,omitempty"`
+	BranchNames              []string `json:"branch_names,omitempty"`
 }
 
 type swarmContractDetails struct {
@@ -728,6 +730,8 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 			COALESCE(ct.status, ''),
 			COALESCE(ct.blocked_reason, ''),
 			COALESCE(cr.status, ''),
+			d.worktree_lease_id,
+			COALESCE(d.branch_name, ''),
 			(SELECT COUNT(*)
 			 FROM delegation_artifacts da
 			 WHERE da.delegation_id = d.id
@@ -784,6 +788,8 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 			childTaskStatus      string
 			childBlockedReason   string
 			childRunStatus       string
+			worktreeLeaseID      sql.NullInt64
+			branchName           string
 			resultArtifactCount  int
 		)
 		if err := rows.Scan(
@@ -804,6 +810,8 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 			&childTaskStatus,
 			&childBlockedReason,
 			&childRunStatus,
+			&worktreeLeaseID,
+			&branchName,
 			&resultArtifactCount,
 		); err != nil {
 			return nil, err
@@ -833,6 +841,12 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 		}
 		if strings.EqualFold(childRunStatus, "running") {
 			acc.view.ActiveChildRunCount++
+		}
+		if worktreeLeaseID.Valid {
+			acc.view.WorktreeLeaseIDs = appendUniqueInt64(acc.view.WorktreeLeaseIDs, worktreeLeaseID.Int64)
+		}
+		if strings.TrimSpace(branchName) != "" {
+			acc.view.BranchNames = appendUniqueString(acc.view.BranchNames, strings.TrimSpace(branchName))
 		}
 		if strings.TrimSpace(childBlockedReason) != "" && acc.childBlockedReason == "" {
 			acc.childBlockedReason = strings.TrimSpace(childBlockedReason)
@@ -881,6 +895,24 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 		views = append(views, acc.view)
 	}
 	return views, nil
+}
+
+func appendUniqueInt64(values []int64, value int64) []int64 {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
+}
+
+func appendUniqueString(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
 }
 
 func ListWorkspaceMemoryViews(ctx context.Context, queryer Queryer, query WorkspaceMemoryQuery) ([]WorkspaceMemoryView, error) {
