@@ -5611,6 +5611,75 @@ func TestRunTriggerSkillInvocationBindingMaterializesRequestWithoutRunningHandle
 	}
 }
 
+func TestRunWorkDispatchRunsSkillInvocationWithSkillRunner(t *testing.T) {
+	t.Parallel()
+
+	root := testRepoRoot(t)
+	seedReviewableSkill(t, root, "triage-skill", "scheduled triage complete", `{"classification":"scheduled","next_step":"review"}`)
+	run := func(args ...string) string {
+		t.Helper()
+		var stdout bytes.Buffer
+		if err := Run(context.Background(), root, args, strings.NewReader(""), &stdout); err != nil {
+			t.Fatalf("Run(%v) error = %v\nstdout=%s", args, err, stdout.String())
+		}
+		return stdout.String()
+	}
+
+	ruleJSON := `{"summary":"scheduled skill proof","cadence":"1h","execution_intent":"read_only","skill_invocation":{"skill_key":"triage-skill","input_json":{"message":"scheduled triage"},"scope":"project","project_key":"` + testProjectKey + `"}}`
+	run("trigger", "upsert", "scheduled-skill-dispatch",
+		"initiative="+testProjectKey,
+		"kind=schedule",
+		"status=enabled",
+		"next=2026-05-05T00:00:00Z",
+		"title=Scheduled_skill_dispatch",
+		"rule_json="+ruleJSON,
+		"--json",
+	)
+
+	fireOutput := run("trigger", "fire", "scheduled-skill-dispatch", "reason=skill-dispatch-proof", "--json")
+	var fire struct {
+		WorkItem struct {
+			Key      string `json:"key"`
+			WorkKind string `json:"work_kind"`
+		} `json:"work_item"`
+	}
+	if err := json.Unmarshal([]byte(fireOutput), &fire); err != nil {
+		t.Fatalf("json.Unmarshal(fire output) error = %v\n%s", err, fireOutput)
+	}
+	if fire.WorkItem.Key == "" || fire.WorkItem.WorkKind != "skill_invocation" {
+		t.Fatalf("fire output = %+v, want skill invocation work item", fire.WorkItem)
+	}
+
+	dispatchOutput := run("work", "dispatch", "--task", fire.WorkItem.Key, "--json")
+	for _, want := range []string{
+		`"dispatched": true`,
+		`"reason": "skill_invocation_completed"`,
+		`"status": "completed"`,
+	} {
+		if !strings.Contains(dispatchOutput, want) {
+			t.Fatalf("work dispatch output = %s, want %s", dispatchOutput, want)
+		}
+	}
+	if strings.Contains(dispatchOutput, `"run":`) {
+		t.Fatalf("work dispatch output = %s, want skill runner completion without generic executor run", dispatchOutput)
+	}
+
+	artifactsOutput := run("skills", "artifacts", "--json")
+	for _, want := range []string{
+		`"id": 1`,
+		`"skill_key": "triage-skill"`,
+		`"status": "review_required"`,
+	} {
+		if !strings.Contains(artifactsOutput, want) {
+			t.Fatalf("skills artifacts output = %s, want %s", artifactsOutput, want)
+		}
+	}
+	runsOutput := run("runs", "--json")
+	if !strings.Contains(runsOutput, `"runs": []`) {
+		t.Fatalf("runs output = %s, want no generic executor run for skill invocation", runsOutput)
+	}
+}
+
 func TestRunTriggerMVPUsesLiveOperatorLifecycle(t *testing.T) {
 	t.Parallel()
 

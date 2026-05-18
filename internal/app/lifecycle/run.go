@@ -345,6 +345,10 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 					WorktreeRoot: worktrees.DefaultRoot(),
 				},
 				Now: time.Now,
+				SkillInvocations: skillInvocationTaskRunner{
+					app:     app,
+					service: newSkillService(app, nil),
+				},
 			},
 		})
 	case "factory":
@@ -459,6 +463,10 @@ func runFactory(ctx context.Context, app bootstrap.App, args []string, stdout io
 				WorktreeRoot: worktrees.DefaultRoot(),
 			},
 			Now: time.Now,
+			SkillInvocations: skillInvocationTaskRunner{
+				app:     app,
+				service: newSkillService(app, nil),
+			},
 		},
 	}
 	switch command.Action {
@@ -7169,6 +7177,10 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		},
 		ShutdownRequested: &shutdownRequested,
 		Now:               now,
+		SkillInvocations: skillInvocationTaskRunner{
+			app:     app,
+			service: newSkillService(app, logger),
+		},
 	}
 	followUpService := followups.Service{Store: app.Store, Now: now}
 	recoveryService := recovery.Service{

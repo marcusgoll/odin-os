@@ -16,6 +16,7 @@ import (
 	"odin-os/internal/core/companions"
 	corepolicy "odin-os/internal/core/policy"
 	"odin-os/internal/core/projects"
+	"odin-os/internal/core/skillbinding"
 	"odin-os/internal/core/workspaces"
 	"odin-os/internal/executors/contract"
 	executorrouter "odin-os/internal/executors/router"
@@ -44,6 +45,7 @@ type Service struct {
 	ShutdownRequested   *atomic.Bool
 	Now                 func() time.Time
 	StaleRunTimeout     time.Duration
+	SkillInvocations    SkillInvocationRunner
 }
 
 type CreateTaskParams struct {
@@ -80,6 +82,18 @@ type DispatchOutcome struct {
 	Run        *sqlite.Run
 	Dispatched bool
 	Reason     string
+}
+
+type SkillInvocationRunner interface {
+	RunSkillInvocationTask(context.Context, sqlite.Task) (SkillInvocationOutcome, error)
+}
+
+type SkillInvocationOutcome struct {
+	Task       sqlite.Task
+	SkillKey   string
+	ArtifactID int64
+	ReviewID   string
+	Summary    string
 }
 
 type RoutePreview struct {
@@ -587,6 +601,10 @@ func (service Service) ExecuteNextQueued(ctx context.Context) error {
 		}
 		return err
 	}
+	if task.WorkKind == skillbinding.WorkKind {
+		_, err := service.runSkillInvocationTask(ctx, task)
+		return err
+	}
 
 	project, err := service.Store.GetProject(ctx, task.ProjectID)
 	if err != nil {
@@ -850,6 +868,17 @@ func (service Service) DispatchTaskRunAttempt(ctx context.Context, taskID int64)
 		}
 		return outcome, nil
 	}
+	if task.WorkKind == skillbinding.WorkKind {
+		result, err := service.runSkillInvocationTask(ctx, task)
+		if err != nil {
+			return DispatchOutcome{}, err
+		}
+		return DispatchOutcome{
+			Task:       result.Task,
+			Dispatched: true,
+			Reason:     "skill_invocation_completed",
+		}, nil
+	}
 
 	project, err := service.Store.GetProject(ctx, task.ProjectID)
 	if err != nil {
@@ -963,6 +992,16 @@ func (service Service) DispatchTaskRunAttempt(ctx context.Context, taskID int64)
 		Dispatched: true,
 		Reason:     "dispatched",
 	}, nil
+}
+
+func (service Service) runSkillInvocationTask(ctx context.Context, task sqlite.Task) (SkillInvocationOutcome, error) {
+	if service.SkillInvocations == nil {
+		return SkillInvocationOutcome{}, service.applyAdmissionDecision(ctx, task, admissionDecision{
+			Outcome:   admissionFailed,
+			LastError: "skill invocation runner unavailable",
+		})
+	}
+	return service.SkillInvocations.RunSkillInvocationTask(ctx, task)
 }
 
 func (service Service) routeTask(ctx context.Context, task sqlite.Task, project sqlite.Project, manifest projects.Manifest) (contract.TaskSpec, executorrouter.Decision, error) {

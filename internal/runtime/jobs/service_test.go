@@ -15,6 +15,7 @@ import (
 
 	"odin-os/internal/cli/scope"
 	"odin-os/internal/core/projects"
+	"odin-os/internal/core/skillbinding"
 	"odin-os/internal/executors/contract"
 	"odin-os/internal/executors/openrouter_api"
 	"odin-os/internal/executors/router"
@@ -548,6 +549,73 @@ func TestExecuteNextQueuedCompletesCutoverProjectTask(t *testing.T) {
 	}
 	if run.Status != "completed" || run.Executor != "codex_headless" {
 		t.Fatalf("run = %+v, want completed codex_headless execution", run)
+	}
+}
+
+func TestExecuteNextQueuedRoutesSkillInvocationToRunner(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openJobStore(t)
+	defer store.Close()
+
+	binding, err := skillbinding.EncodeArtifacts(skillbinding.Binding{
+		SkillKey:  "triage-skill",
+		InputJSON: json.RawMessage(`{"message":"scheduled triage"}`),
+		Scope:     "project",
+	})
+	if err != nil {
+		t.Fatalf("EncodeArtifacts() error = %v", err)
+	}
+	runner := &capturingSkillInvocationRunner{store: store}
+	service := Service{
+		Store:            store,
+		Registry:         writeRegistry(t),
+		Executors:        testJobExecutors(),
+		SkillInvocations: runner,
+		Now: func() time.Time {
+			return time.Date(2026, 5, 18, 12, 30, 0, 0, time.UTC)
+		},
+	}
+	created, err := service.CreateTask(ctx, CreateTaskParams{
+		Resolved: scope.Resolution{
+			Kind:       scope.ScopeProject,
+			ProjectKey: "alpha",
+		},
+		Title:                 "Scheduled skill dispatch",
+		RequestedBy:           "automation_trigger",
+		Key:                   "scheduled-skill-dispatch",
+		WorkKind:              skillbinding.WorkKind,
+		ArtifactsJSON:         binding,
+		ExecutionIntent:       "read_only",
+		ExecutionIntentSource: "skill_binding:trigger",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+
+	if err := service.ExecuteNextQueued(ctx); err != nil {
+		t.Fatalf("ExecuteNextQueued() error = %v", err)
+	}
+	if runner.calls != 1 {
+		t.Fatalf("skill runner calls = %d, want 1", runner.calls)
+	}
+	if runner.task.ID != created.ID || runner.task.WorkKind != skillbinding.WorkKind {
+		t.Fatalf("runner task = %+v, want skill invocation task %d", runner.task, created.ID)
+	}
+	runs, err := store.ListRunsByStatus(ctx, "running")
+	if err != nil {
+		t.Fatalf("ListRunsByStatus(running) error = %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("running runs = %+v, want none for skill invocation runner", runs)
+	}
+	completed, err := store.GetTask(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetTask() error = %v", err)
+	}
+	if completed.Status != "completed" || completed.Summary != "skill runner completed" {
+		t.Fatalf("completed task = %+v, want skill runner completion", completed)
 	}
 }
 
@@ -3644,6 +3712,28 @@ func (*capturingJobExecutor) CancelTask(context.Context, contract.TaskHandle) er
 
 func (*capturingJobExecutor) EstimateCost(context.Context, contract.TaskSpec) (contract.CostEstimate, error) {
 	return contract.CostEstimate{}, contract.ErrNotImplemented
+}
+
+type capturingSkillInvocationRunner struct {
+	store *sqlite.Store
+	calls int
+	task  sqlite.Task
+}
+
+func (runner *capturingSkillInvocationRunner) RunSkillInvocationTask(ctx context.Context, task sqlite.Task) (SkillInvocationOutcome, error) {
+	runner.calls++
+	runner.task = task
+	updated, err := runner.store.UpdateTaskStatus(ctx, sqlite.UpdateTaskStatusParams{
+		TaskID:         task.ID,
+		Status:         "completed",
+		Summary:        "skill runner completed",
+		TerminalReason: "skill_invocation_completed",
+		ArtifactsJSON:  task.ArtifactsJSON,
+	})
+	if err != nil {
+		return SkillInvocationOutcome{}, err
+	}
+	return SkillInvocationOutcome{Task: updated, SkillKey: "triage-skill", Summary: updated.Summary}, nil
 }
 
 type panicExecutor struct{}
