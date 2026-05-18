@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -280,6 +281,7 @@ func newSkillService(app bootstrap.App, logger *logs.Logger) skills.Service {
 
 	service := skills.Service{
 		RepoRoot:             app.RepoRoot,
+		LockRoot:             filepath.Join(app.RuntimeRoot, "state", "cache", "skills"),
 		Observer:             observers,
 		TransitionAuthorizer: projects.Service{Store: app.Store},
 	}

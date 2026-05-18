@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -24,8 +25,19 @@ type skillRegistryLock struct {
 	path string
 }
 
-func acquireSkillRegistryLock(ctx context.Context, repoRoot string, mode registryLockMode) (*skillRegistryLock, error) {
-	lockPath := filepath.Join(repoRoot, "registry", ".skill-mutations.lock")
+func (service Service) lockRoot() string {
+	if strings.TrimSpace(service.LockRoot) != "" {
+		return service.LockRoot
+	}
+	return filepath.Join(service.RepoRoot, "registry")
+}
+
+func acquireSkillRegistryLock(ctx context.Context, lockRoot string, repoRoot string, mode registryLockMode) (*skillRegistryLock, error) {
+	lockRoot = strings.TrimSpace(lockRoot)
+	if lockRoot == "" {
+		lockRoot = filepath.Join(repoRoot, "registry")
+	}
+	lockPath := filepath.Join(lockRoot, ".skill-mutations.lock")
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}
