@@ -33,61 +33,7 @@ func runSkills(ctx context.Context, app bootstrap.App, args []string, stdout io.
 	}
 
 	logger := logs.Logger{Writer: os.Stderr}
-	observers := skills.MultiObserver{
-		skills.LoggerObserver{
-			Logger: logger,
-			Scope:  "repo",
-		},
-	}
-	if app.Store != nil {
-		observers = append(observers, skills.ObserverFunc(func(ctx context.Context, event skills.Event) {
-			if err := app.Store.RecordSkillLifecycleEvent(ctx, sqlite.RecordSkillLifecycleEventParams{
-				SkillKey:         event.SkillKey,
-				Scope:            event.Scope,
-				ProjectID:        event.ProjectID,
-				Operation:        string(event.Operation),
-				Outcome:          string(event.Outcome),
-				ExecutionProfile: event.ExecutionProfile,
-				RuntimeEffect:    event.RuntimeEffect,
-				Version:          event.Version,
-				HandlerType:      event.HandlerType,
-				HandlerRef:       event.HandlerRef,
-				Permissions:      append([]string(nil), event.Permissions...),
-				DurationMS:       event.Duration.Milliseconds(),
-				ErrorCode:        event.ErrorCode,
-				ErrorText:        event.ErrorText,
-			}); err != nil {
-				_ = logger.Log(logs.Record{
-					Level:     logs.LevelWarn,
-					Component: "skills",
-					Message:   "skill lifecycle audit append failed",
-					Scope: func() string {
-						if event.Scope != "" {
-							return event.Scope
-						}
-						return "repo"
-					}(),
-					Fields: map[string]any{
-						"skill_key":         event.SkillKey,
-						"operation":         event.Operation,
-						"outcome":           event.Outcome,
-						"execution_profile": event.ExecutionProfile,
-						"error":             err.Error(),
-						"error_code":        "skill_audit_append_failed",
-					},
-				})
-			}
-		}))
-	}
-
-	service := skills.Service{
-		RepoRoot:             app.RepoRoot,
-		Observer:             observers,
-		TransitionAuthorizer: projects.Service{Store: app.Store},
-	}
-	if app.Store != nil {
-		service.ReviewArtifactRecorder = skillReviewArtifactRecorder{Store: app.Store}
-	}
+	service := newSkillService(app, &logger)
 
 	state, err := loadCLIState(app)
 	if err != nil {
@@ -281,6 +227,68 @@ func runSkills(ctx context.Context, app bootstrap.App, args []string, stdout io.
 	}
 }
 
+func newSkillService(app bootstrap.App, logger *logs.Logger) skills.Service {
+	if logger == nil {
+		logger = &logs.Logger{Writer: os.Stderr}
+	}
+	observers := skills.MultiObserver{
+		skills.LoggerObserver{
+			Logger: *logger,
+			Scope:  "repo",
+		},
+	}
+	if app.Store != nil {
+		observers = append(observers, skills.ObserverFunc(func(ctx context.Context, event skills.Event) {
+			if err := app.Store.RecordSkillLifecycleEvent(ctx, sqlite.RecordSkillLifecycleEventParams{
+				SkillKey:         event.SkillKey,
+				Scope:            event.Scope,
+				ProjectID:        event.ProjectID,
+				Operation:        string(event.Operation),
+				Outcome:          string(event.Outcome),
+				ExecutionProfile: event.ExecutionProfile,
+				RuntimeEffect:    event.RuntimeEffect,
+				Version:          event.Version,
+				HandlerType:      event.HandlerType,
+				HandlerRef:       event.HandlerRef,
+				Permissions:      append([]string(nil), event.Permissions...),
+				DurationMS:       event.Duration.Milliseconds(),
+				ErrorCode:        event.ErrorCode,
+				ErrorText:        event.ErrorText,
+			}); err != nil {
+				_ = logger.Log(logs.Record{
+					Level:     logs.LevelWarn,
+					Component: "skills",
+					Message:   "skill lifecycle audit append failed",
+					Scope: func() string {
+						if event.Scope != "" {
+							return event.Scope
+						}
+						return "repo"
+					}(),
+					Fields: map[string]any{
+						"skill_key":         event.SkillKey,
+						"operation":         event.Operation,
+						"outcome":           event.Outcome,
+						"execution_profile": event.ExecutionProfile,
+						"error":             err.Error(),
+						"error_code":        "skill_audit_append_failed",
+					},
+				})
+			}
+		}))
+	}
+
+	service := skills.Service{
+		RepoRoot:             app.RepoRoot,
+		Observer:             observers,
+		TransitionAuthorizer: projects.Service{Store: app.Store},
+	}
+	if app.Store != nil {
+		service.ReviewArtifactRecorder = skillReviewArtifactRecorder{Store: app.Store}
+	}
+	return service
+}
+
 type skillInvocationRunView struct {
 	TaskID        int64                 `json:"task_id"`
 	TaskKey       string                `json:"task_key"`
@@ -302,29 +310,82 @@ func runSkillInvocationBinding(ctx context.Context, app bootstrap.App, service s
 	if err != nil {
 		return err
 	}
+	result, err := skillInvocationTaskRunner{app: app, service: service}.run(ctx, task)
+	if err != nil {
+		return err
+	}
+	view := skillInvocationRunView{
+		TaskID:        result.Task.ID,
+		TaskKey:       result.Task.Key,
+		TaskStatus:    result.Task.Status,
+		SkillKey:      result.Response.SkillKey,
+		Status:        result.Response.Status,
+		Summary:       result.Response.Summary,
+		RuntimeEffect: result.Response.RuntimeEffect,
+		ArtifactID:    result.ArtifactID,
+		ReviewID:      result.ReviewID,
+		Response:      result.Response,
+	}
+	if jsonOutput {
+		return commands.WriteJSON(stdout, view)
+	}
+	_, err = fmt.Fprintf(stdout, "task=%s skill=%s status=%s artifact_id=%d\n", view.TaskKey, view.SkillKey, view.Status, view.ArtifactID)
+	return err
+}
+
+type skillInvocationTaskRunner struct {
+	app     bootstrap.App
+	service skills.Service
+}
+
+type skillInvocationTaskResult struct {
+	Task       sqlite.Task
+	ArtifactID int64
+	ReviewID   string
+	Response   skills.InvokeResponse
+}
+
+func (runner skillInvocationTaskRunner) RunSkillInvocationTask(ctx context.Context, task sqlite.Task) (jobs.SkillInvocationOutcome, error) {
+	result, err := runner.run(ctx, task)
+	if err != nil {
+		return jobs.SkillInvocationOutcome{}, err
+	}
+	return jobs.SkillInvocationOutcome{
+		Task:       result.Task,
+		SkillKey:   result.Response.SkillKey,
+		ArtifactID: result.ArtifactID,
+		ReviewID:   result.ReviewID,
+		Summary:    result.Response.Summary,
+	}, nil
+}
+
+func (runner skillInvocationTaskRunner) run(ctx context.Context, task sqlite.Task) (skillInvocationTaskResult, error) {
+	if runner.app.Store == nil {
+		return skillInvocationTaskResult{}, fmt.Errorf("skill invocation binding requires runtime store")
+	}
 	if task.Status != "queued" {
-		return fmt.Errorf("skill invocation task %s must be queued, got %s", task.Key, task.Status)
+		return skillInvocationTaskResult{}, fmt.Errorf("skill invocation task %s must be queued, got %s", task.Key, task.Status)
 	}
 	binding, ok, err := skillbinding.DecodeArtifacts(task.ArtifactsJSON)
 	if err != nil {
-		return err
+		return skillInvocationTaskResult{}, err
 	}
 	if !ok {
-		return fmt.Errorf("task %s has no skill invocation binding", task.Key)
+		return skillInvocationTaskResult{}, fmt.Errorf("task %s has no skill invocation binding", task.Key)
 	}
-	project, err := app.Store.GetProject(ctx, task.ProjectID)
+	project, err := runner.app.Store.GetProject(ctx, task.ProjectID)
 	if err != nil {
-		return err
+		return skillInvocationTaskResult{}, err
 	}
-	manifest, ok := app.Registry.Lookup(project.Key)
+	manifest, ok := runner.app.Registry.Lookup(project.Key)
 	if !ok {
-		return fmt.Errorf("unknown project %q", project.Key)
+		return skillInvocationTaskResult{}, fmt.Errorf("unknown project %q", project.Key)
 	}
 	input, err := skillbinding.InputMap(binding)
 	if err != nil {
-		return err
+		return skillInvocationTaskResult{}, err
 	}
-	response, err := service.Invoke(ctx, skills.InvokeRequest{
+	response, err := runner.service.Invoke(ctx, skills.InvokeRequest{
 		Key:   binding.SkillKey,
 		Input: input,
 		Context: skills.InvocationContext{
@@ -338,7 +399,7 @@ func runSkillInvocationBinding(ctx context.Context, app bootstrap.App, service s
 		},
 	})
 	if err != nil {
-		return err
+		return skillInvocationTaskResult{}, err
 	}
 	artifactID := int64(0)
 	reviewID := ""
@@ -346,7 +407,7 @@ func runSkillInvocationBinding(ctx context.Context, app bootstrap.App, service s
 		artifactID = response.ReviewArtifact.ID
 		reviewID = fmt.Sprintf("skill-artifact:%d", artifactID)
 	}
-	updated, err := app.Store.UpdateTaskStatus(ctx, sqlite.UpdateTaskStatusParams{
+	updated, err := runner.app.Store.UpdateTaskStatus(ctx, sqlite.UpdateTaskStatusParams{
 		TaskID:         task.ID,
 		Status:         "completed",
 		Summary:        response.Summary,
@@ -354,25 +415,14 @@ func runSkillInvocationBinding(ctx context.Context, app bootstrap.App, service s
 		ArtifactsJSON:  task.ArtifactsJSON,
 	})
 	if err != nil {
-		return err
+		return skillInvocationTaskResult{}, err
 	}
-	view := skillInvocationRunView{
-		TaskID:        updated.ID,
-		TaskKey:       updated.Key,
-		TaskStatus:    updated.Status,
-		SkillKey:      response.SkillKey,
-		Status:        response.Status,
-		Summary:       response.Summary,
-		RuntimeEffect: response.RuntimeEffect,
-		ArtifactID:    artifactID,
-		ReviewID:      reviewID,
-		Response:      response,
-	}
-	if jsonOutput {
-		return commands.WriteJSON(stdout, view)
-	}
-	_, err = fmt.Fprintf(stdout, "task=%s skill=%s status=%s artifact_id=%d\n", view.TaskKey, view.SkillKey, view.Status, view.ArtifactID)
-	return err
+	return skillInvocationTaskResult{
+		Task:       updated,
+		ArtifactID: artifactID,
+		ReviewID:   reviewID,
+		Response:   response,
+	}, nil
 }
 
 func findSkillInvocationTask(ctx context.Context, store *sqlite.Store, ref string) (sqlite.Task, error) {
