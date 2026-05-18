@@ -57,6 +57,12 @@ type OrchestrationChildSlice struct {
 	Objective      string                   `json:"objective"`
 	WriteScopes    []string                 `json:"write_scopes"`
 	Wave           int                      `json:"wave"`
+	Role           string                   `json:"role,omitempty"`
+	ActionClass    string                   `json:"action_class,omitempty"`
+	ActionKey      string                   `json:"action_key,omitempty"`
+	MutationMode   string                   `json:"mutation_mode,omitempty"`
+	ArtifactTarget string                   `json:"artifact_target,omitempty"`
+	Executor       string                   `json:"executor,omitempty"`
 	Budget         OrchestrationChildBudget `json:"budget"`
 	ExpectedOutput string                   `json:"expected_output"`
 	StopCondition  string                   `json:"stop_condition,omitempty"`
@@ -313,6 +319,12 @@ func normalizeOrchestrationChildSlices(slices []OrchestrationChildSlice) []Orche
 		child.Title = strings.TrimSpace(child.Title)
 		child.Objective = strings.TrimSpace(child.Objective)
 		child.WriteScopes = normalizeWriteScopes(child.WriteScopes)
+		child.Role = strings.TrimSpace(child.Role)
+		child.ActionClass = strings.TrimSpace(child.ActionClass)
+		child.ActionKey = strings.TrimSpace(child.ActionKey)
+		child.MutationMode = strings.TrimSpace(child.MutationMode)
+		child.ArtifactTarget = strings.TrimSpace(child.ArtifactTarget)
+		child.Executor = strings.TrimSpace(child.Executor)
 		child.ExpectedOutput = strings.TrimSpace(child.ExpectedOutput)
 		child.StopCondition = strings.TrimSpace(child.StopCondition)
 		normalized = append(normalized, child)

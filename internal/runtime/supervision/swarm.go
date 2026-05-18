@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 
 	"odin-os/internal/core/workitems"
@@ -20,10 +21,11 @@ const (
 )
 
 var (
-	ErrSwarmTriggerNotAdmitted      = errors.New("no valid swarm trigger")
-	ErrSwarmRecursiveDelegation     = errors.New("task is already a child delegation")
-	ErrSwarmParentCompanionRequired = errors.New("swarm parent must be companion-owned")
-	ErrInvalidDelegationPlan        = errors.New("invalid delegation plan")
+	ErrSwarmTriggerNotAdmitted           = errors.New("no valid swarm trigger")
+	ErrSwarmRecursiveDelegation          = errors.New("task is already a child delegation")
+	ErrSwarmParentCompanionRequired      = errors.New("swarm parent must be companion-owned")
+	ErrInvalidDelegationPlan             = errors.New("invalid delegation plan")
+	ErrOrchestrationPlanApprovalRequired = errors.New("orchestration plan approval_required")
 )
 
 type PlanSwarmParams struct {
@@ -47,6 +49,9 @@ type DelegationPlan struct {
 	AcceptanceCriteria    []string
 	RequestedTools        []string
 	RequestedMemoryScopes []string
+	PreferredExecutor     string
+	Wave                  int
+	WriteScopes           []string
 }
 
 type SwarmPlan struct {
@@ -61,6 +66,19 @@ type MaterializedSwarm struct {
 	Plan        SwarmPlan
 	Delegations []sqlite.Delegation
 	Tasks       []sqlite.Task
+}
+
+type OrchestrationPlanMaterializationParams struct {
+	ParentTaskID int64
+	ParentRunID  *int64
+	Artifact     runtimejobs.OrchestrationPlanArtifact
+}
+
+type MaterializedOrchestrationPlan struct {
+	SwarmPlan            SwarmPlan
+	ChildDelegationCount int
+	ConvergenceMode      string
+	BlockedReason        string
 }
 
 type planningPolicy struct {
@@ -123,6 +141,7 @@ func (service Service) PlanSwarm(ctx context.Context, params PlanSwarmParams) (S
 			Companion:             companion,
 			RequestedTools:        plan.RequestedTools,
 			RequestedMemoryScopes: plan.RequestedMemoryScopes,
+			PreferredExecutor:     plan.PreferredExecutor,
 		})
 		if err != nil {
 			return SwarmPlan{}, err
@@ -169,6 +188,50 @@ func (service Service) PlanSwarm(ctx context.Context, params PlanSwarmParams) (S
 		return SwarmPlan{}, err
 	}
 	return materialized.Plan, nil
+}
+
+func (service Service) MaterializeOrchestrationPlan(ctx context.Context, params OrchestrationPlanMaterializationParams) (MaterializedOrchestrationPlan, error) {
+	if service.Store == nil {
+		return MaterializedOrchestrationPlan{}, fmt.Errorf("supervision store is required")
+	}
+	if params.ParentTaskID <= 0 {
+		return MaterializedOrchestrationPlan{}, fmt.Errorf("parent task is required")
+	}
+	if !strings.EqualFold(strings.TrimSpace(params.Artifact.ApprovalState), "approved") {
+		return MaterializedOrchestrationPlan{
+			ConvergenceMode: orchestrationConvergenceMode(params.Artifact),
+			BlockedReason:   "approval_required",
+		}, ErrOrchestrationPlanApprovalRequired
+	}
+	if err := validateOrchestrationPlanForMaterialization(params.Artifact); err != nil {
+		return MaterializedOrchestrationPlan{
+			ConvergenceMode: orchestrationConvergenceMode(params.Artifact),
+			BlockedReason:   "invalid_plan",
+		}, err
+	}
+
+	delegationPlans := orchestrationDelegationPlans(params.Artifact)
+	convergenceMode := orchestrationConvergenceMode(params.Artifact)
+	swarmPlan, err := service.PlanSwarm(ctx, PlanSwarmParams{
+		ParentTaskID:    params.ParentTaskID,
+		ParentRunID:     params.ParentRunID,
+		Trigger:         TriggerBuildPlusReview,
+		ConvergenceMode: convergenceMode,
+		RequestedBudget: len(delegationPlans),
+		DelegationPlans: delegationPlans,
+	})
+	if err != nil {
+		return MaterializedOrchestrationPlan{
+			ConvergenceMode: convergenceMode,
+			BlockedReason:   orchestrationBlockedReason(err),
+		}, err
+	}
+	return MaterializedOrchestrationPlan{
+		SwarmPlan:            swarmPlan,
+		ChildDelegationCount: len(swarmPlan.Delegations),
+		ConvergenceMode:      convergenceMode,
+		BlockedReason:        "",
+	}, nil
 }
 
 func (service Service) MaterializeSwarm(ctx context.Context, plan SwarmPlan) (MaterializedSwarm, error) {
@@ -388,6 +451,8 @@ func marshalDelegationDetails(parentTask sqlite.Task, parentRunID *int64, params
 	payload := map[string]any{
 		"objective":           strings.TrimSpace(plan.Objective),
 		"acceptance_criteria": uniqueNonEmptyStrings(plan.AcceptanceCriteria),
+		"wave":                plan.Wave,
+		"write_scopes":        uniqueNonEmptyStrings(plan.WriteScopes),
 		"swarm": map[string]any{
 			"trigger":          strings.TrimSpace(params.Trigger),
 			"max_children":     maxChildren,
@@ -412,6 +477,199 @@ func marshalDelegationDetails(parentTask sqlite.Task, parentRunID *int64, params
 		},
 	}
 	return marshalJSON(payload)
+}
+
+func validateOrchestrationPlanForMaterialization(artifact runtimejobs.OrchestrationPlanArtifact) error {
+	var problems []string
+	if strings.TrimSpace(artifact.Objective) == "" {
+		problems = append(problems, "objective is required")
+	}
+	if len(artifact.ChildSlices) == 0 {
+		problems = append(problems, "child slices are required")
+	}
+	if len(artifact.VerificationCommands) == 0 {
+		problems = append(problems, "verification command is required")
+	}
+	if strings.TrimSpace(artifact.Reviewer.Role) == "" || len(artifact.Reviewer.Criteria) == 0 {
+		problems = append(problems, "reviewer with criteria is required")
+	}
+	for i, child := range artifact.ChildSlices {
+		label := orchestrationChildLabel(child, i)
+		if strings.TrimSpace(child.Objective) == "" {
+			problems = append(problems, fmt.Sprintf("%s objective is required", label))
+		}
+		if child.Wave <= 0 {
+			problems = append(problems, fmt.Sprintf("%s wave must be positive", label))
+		}
+		if len(child.WriteScopes) == 0 {
+			problems = append(problems, fmt.Sprintf("%s write scope is required", label))
+		}
+		if child.Budget.MaxAttempts <= 0 && child.Budget.MaxRuntimeMinutes <= 0 {
+			problems = append(problems, fmt.Sprintf("%s child budget is required", label))
+		}
+	}
+	problems = append(problems, validateOrchestrationSameWaveWriteScopes(artifact.ChildSlices)...)
+	if len(problems) > 0 {
+		return fmt.Errorf("invalid orchestration plan: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func validateOrchestrationSameWaveWriteScopes(slices []runtimejobs.OrchestrationChildSlice) []string {
+	var problems []string
+	for i := 0; i < len(slices); i++ {
+		for j := i + 1; j < len(slices); j++ {
+			if slices[i].Wave != slices[j].Wave {
+				continue
+			}
+			for _, left := range slices[i].WriteScopes {
+				for _, right := range slices[j].WriteScopes {
+					if orchestrationWriteScopesOverlap(left, right) {
+						problems = append(problems, fmt.Sprintf("same-wave write scope overlap between %s and %s: %s overlaps %s", orchestrationChildLabel(slices[i], i), orchestrationChildLabel(slices[j], j), left, right))
+					}
+				}
+			}
+		}
+	}
+	return problems
+}
+
+func orchestrationDelegationPlans(artifact runtimejobs.OrchestrationPlanArtifact) []DelegationPlan {
+	plans := make([]DelegationPlan, 0, len(artifact.ChildSlices)+1)
+	for _, child := range artifact.ChildSlices {
+		artifactTarget := strings.TrimSpace(child.ArtifactTarget)
+		if artifactTarget == "" {
+			artifactTarget = strings.Join(uniqueNonEmptyStrings(child.WriteScopes), ",")
+		}
+		delegationKey := strings.TrimSpace(child.ID)
+		if delegationKey == "" {
+			delegationKey = orchestrationDelegationKey(child)
+		}
+		plans = append(plans, DelegationPlan{
+			DelegationKey:      delegationKey,
+			Role:               defaultString(child.Role, "executor"),
+			ActionClass:        defaultString(child.ActionClass, "mutation"),
+			ActionKey:          defaultString(child.ActionKey, "implement"),
+			MutationMode:       defaultString(child.MutationMode, "isolated_worktree"),
+			ArtifactTarget:     artifactTarget,
+			Objective:          strings.TrimSpace(child.Objective),
+			AcceptanceCriteria: append([]string(nil), artifact.AcceptanceCriteria...),
+			RequestedTools:     []string{"repo_read", "branch_proposal"},
+			PreferredExecutor:  child.Executor,
+			Wave:               child.Wave,
+			WriteScopes:        append([]string(nil), child.WriteScopes...),
+		})
+	}
+	reviewerWave := maxOrchestrationWave(artifact.ChildSlices) + 1
+	plans = append(plans, DelegationPlan{
+		DelegationKey:      "review",
+		Role:               strings.TrimSpace(artifact.Reviewer.Role),
+		ActionClass:        "analysis",
+		ActionKey:          "review",
+		MutationMode:       "read_only",
+		ArtifactTarget:     "review",
+		Objective:          "Review orchestration results for " + strings.TrimSpace(artifact.Objective),
+		AcceptanceCriteria: append([]string(nil), artifact.Reviewer.Criteria...),
+		RequestedTools:     []string{"repo_read"},
+		Wave:               reviewerWave,
+		WriteScopes:        nil,
+	})
+	return plans
+}
+
+func orchestrationConvergenceMode(artifact runtimejobs.OrchestrationPlanArtifact) string {
+	if len(artifact.ChildSlices) > 0 && strings.TrimSpace(artifact.Reviewer.Role) != "" {
+		return "review_gate"
+	}
+	return "merge"
+}
+
+func orchestrationBlockedReason(err error) string {
+	switch {
+	case errors.Is(err, ErrOrchestrationPlanApprovalRequired):
+		return "approval_required"
+	case errors.Is(err, ErrSwarmRecursiveDelegation):
+		return "recursive_delegation_denied"
+	case err != nil:
+		return "materialization_failed"
+	default:
+		return ""
+	}
+}
+
+func orchestrationChildLabel(child runtimejobs.OrchestrationChildSlice, index int) string {
+	if strings.TrimSpace(child.ID) != "" {
+		return strings.TrimSpace(child.ID)
+	}
+	return fmt.Sprintf("child slice %d", index+1)
+}
+
+func orchestrationDelegationKey(child runtimejobs.OrchestrationChildSlice) string {
+	source := strings.TrimSpace(child.Title)
+	if source == "" {
+		source = strings.TrimSpace(child.Objective)
+	}
+	var builder strings.Builder
+	lastDash := false
+	for _, character := range strings.ToLower(source) {
+		switch {
+		case character >= 'a' && character <= 'z':
+			builder.WriteRune(character)
+			lastDash = false
+		case character >= '0' && character <= '9':
+			builder.WriteRune(character)
+			lastDash = false
+		default:
+			if !lastDash && builder.Len() > 0 {
+				builder.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	key := strings.Trim(builder.String(), "-")
+	if key == "" {
+		return "child"
+	}
+	return key
+}
+
+func orchestrationWriteScopesOverlap(left string, right string) bool {
+	left = cleanOrchestrationWriteScope(left)
+	right = cleanOrchestrationWriteScope(right)
+	if left == "" || right == "" {
+		return false
+	}
+	if left == right {
+		return true
+	}
+	return strings.HasPrefix(left, right+"/") || strings.HasPrefix(right, left+"/")
+}
+
+func cleanOrchestrationWriteScope(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.TrimPrefix(value, "./")
+	value = path.Clean(value)
+	if value == "." {
+		return ""
+	}
+	return value
+}
+
+func maxOrchestrationWave(slices []runtimejobs.OrchestrationChildSlice) int {
+	maxWave := 0
+	for _, child := range slices {
+		if child.Wave > maxWave {
+			maxWave = child.Wave
+		}
+	}
+	return maxWave
+}
+
+func defaultString(value string, fallback string) string {
+	if strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	return fallback
 }
 
 func marshalJSON(value any) (string, error) {

@@ -11,6 +11,7 @@ import (
 	"odin-os/internal/cli/scope"
 	"odin-os/internal/core/projects"
 	"odin-os/internal/runtime/jobs"
+	"odin-os/internal/runtime/supervision"
 	"odin-os/internal/store/sqlite"
 )
 
@@ -40,6 +41,14 @@ type workOrchestrateStatusView struct {
 	ChildRunCount   int    `json:"child_run_count"`
 }
 
+type workOrchestrateStartView struct {
+	ParentTaskKey        string `json:"parent_task_key"`
+	ParentTaskID         int64  `json:"parent_task_id"`
+	ChildDelegationCount int    `json:"child_delegation_count"`
+	ConvergenceMode      string `json:"convergence_mode"`
+	BlockedReason        string `json:"blocked_reason"`
+}
+
 func runWorkOrchestrate(ctx context.Context, store *sqlite.Store, projectRegistry projects.Registry, args []string, stdout io.Writer, options ...WorkOptions) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		_, err := fmt.Fprintln(stdout, workOrchestrateUsage)
@@ -52,12 +61,81 @@ func runWorkOrchestrate(ctx context.Context, store *sqlite.Store, projectRegistr
 	case "status":
 		return runWorkOrchestrateStatus(ctx, store, projectRegistry, args[1:], stdout, options...)
 	case "start":
-		return fmt.Errorf("odin work orchestrate start is not implemented yet; child execution is not available")
+		return runWorkOrchestrateStart(ctx, store, projectRegistry, args[1:], stdout, options...)
 	case "review":
 		return fmt.Errorf("odin work orchestrate review is not implemented yet; reviewer execution is not available")
 	default:
 		return fmt.Errorf("unknown work orchestrate command: %s\n%s", args[0], workOrchestrateUsage)
 	}
+}
+
+func runWorkOrchestrateStart(ctx context.Context, store *sqlite.Store, projectRegistry projects.Registry, args []string, stdout io.Writer, options ...WorkOptions) error {
+	params, leftovers := parseWorkOrchestrateArgs(args)
+	jsonOutput := parseBoolFlag(params, "json")
+	if _, ok := params["help"]; ok {
+		_, err := fmt.Fprintln(stdout, "usage: odin work orchestrate start --from-plan TASK [--json]")
+		return err
+	}
+	if err := rejectLeftoverOrchestrateArgs(leftovers); err != nil {
+		return err
+	}
+	if err := rejectUnknownOrchestrateArgs(params, "from-plan", "json", "help"); err != nil {
+		return err
+	}
+
+	taskRef := strings.TrimSpace(params["from-plan"])
+	if taskRef == "" {
+		return fmt.Errorf("from-plan is required")
+	}
+	task, err := findWorkTask(ctx, store, taskRef)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("unknown orchestration plan task %q", taskRef)
+		}
+		return err
+	}
+	if task.WorkKind != jobs.OrchestrationPlanWorkKind {
+		return fmt.Errorf("task %q is not an orchestration plan", taskRef)
+	}
+
+	jobService := workJobService(store, projectRegistry, options...)
+	plan, err := jobService.LoadOrchestrationPlan(ctx, task.ID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("unknown orchestration plan task %q", taskRef)
+		}
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(plan.Artifact.ApprovalState), "approved") {
+		return fmt.Errorf("orchestration plan %q blocked: approval_required", taskRef)
+	}
+
+	materialized, err := supervision.Service{
+		Store: store,
+		Jobs:  jobService,
+	}.MaterializeOrchestrationPlan(ctx, supervision.OrchestrationPlanMaterializationParams{
+		ParentTaskID: plan.Task.ID,
+		Artifact:     plan.Artifact,
+	})
+	if err != nil {
+		if materialized.BlockedReason != "" {
+			return fmt.Errorf("orchestration plan %q blocked: %s: %w", taskRef, materialized.BlockedReason, err)
+		}
+		return err
+	}
+
+	view := workOrchestrateStartView{
+		ParentTaskKey:        plan.Task.Key,
+		ParentTaskID:         plan.Task.ID,
+		ChildDelegationCount: materialized.ChildDelegationCount,
+		ConvergenceMode:      materialized.ConvergenceMode,
+		BlockedReason:        materialized.BlockedReason,
+	}
+	if jsonOutput {
+		return WriteJSON(stdout, view)
+	}
+	_, err = fmt.Fprintf(stdout, "parent_task=%s child_delegation_count=%d convergence_mode=%s blocked_reason=%s\n", view.ParentTaskKey, view.ChildDelegationCount, view.ConvergenceMode, view.BlockedReason)
+	return err
 }
 
 func runWorkOrchestratePlan(ctx context.Context, store *sqlite.Store, projectRegistry projects.Registry, args []string, stdout io.Writer, options ...WorkOptions) error {

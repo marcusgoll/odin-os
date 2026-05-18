@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	"odin-os/internal/cli/scope"
+	"odin-os/internal/core/projects"
 	"odin-os/internal/registry"
 	"odin-os/internal/runtime/jobs"
+	"odin-os/internal/store/sqlite"
 )
 
 func TestRunWorkOrchestratePlanCreatesReviewablePlan(t *testing.T) {
@@ -95,6 +97,61 @@ func TestRunWorkOrchestrateRejectsMissingObjective(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "objective is required") {
 		t.Fatalf("error = %v, want missing objective", err)
+	}
+}
+
+func TestRunWorkOrchestrateStartMaterializesDelegations(t *testing.T) {
+	ctx := context.Background()
+	store := openWorkCommandStore(t)
+	defer store.Close()
+	projectRegistry := commandProjectRegistry(t)
+
+	plan := mustCreateApprovedWorkOrchestratePlan(t, ctx, store, projectRegistry, "Ship feature", "orchestration-plan-ship-feature")
+
+	var output strings.Builder
+	err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", plan.Task.Key, "--json"}, &output)
+	if err != nil {
+		t.Fatalf("RunWork(orchestrate start) error = %v", err)
+	}
+
+	var payload struct {
+		ParentTaskKey        string `json:"parent_task_key"`
+		ChildDelegationCount int    `json:"child_delegation_count"`
+		ConvergenceMode      string `json:"convergence_mode"`
+		BlockedReason        string `json:"blocked_reason"`
+	}
+	if err := json.Unmarshal([]byte(output.String()), &payload); err != nil {
+		t.Fatalf("decode output %q: %v", output.String(), err)
+	}
+	if payload.ParentTaskKey != "orchestration-plan-ship-feature" {
+		t.Fatalf("parent_task_key = %q, want orchestration-plan-ship-feature", payload.ParentTaskKey)
+	}
+	if payload.ChildDelegationCount != 3 {
+		t.Fatalf("child_delegation_count = %d, want 3", payload.ChildDelegationCount)
+	}
+	if payload.ConvergenceMode != "review_gate" || payload.BlockedReason != "" {
+		t.Fatalf("convergence/blocked = %q/%q, want review_gate/empty", payload.ConvergenceMode, payload.BlockedReason)
+	}
+}
+
+func TestRunWorkOrchestrateStartRejectsUnapprovedPlan(t *testing.T) {
+	ctx := context.Background()
+	store := openWorkCommandStore(t)
+	defer store.Close()
+	projectRegistry := commandProjectRegistry(t)
+
+	var planOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "plan", "--project", "alpha", "--objective", "Ship feature", "--json"}, &planOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate plan) error = %v", err)
+	}
+
+	var output strings.Builder
+	err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", "orchestration-plan-ship-feature", "--json"}, &output)
+	if err == nil {
+		t.Fatalf("RunWork(orchestrate start draft) error = nil output=%q, want approval rejection", output.String())
+	}
+	if !strings.Contains(err.Error(), "approval_required") {
+		t.Fatalf("error = %v, want approval_required", err)
 	}
 }
 
@@ -247,4 +304,51 @@ func TestRunWorkOrchestrateRejectsUnknownSubcommand(t *testing.T) {
 	if !strings.Contains(err.Error(), "unknown work orchestrate command: launch") {
 		t.Fatalf("error = %v, want unknown subcommand", err)
 	}
+}
+
+func mustCreateApprovedWorkOrchestratePlan(t *testing.T, ctx context.Context, store *sqlite.Store, projectRegistry projects.Registry, objective string, key string) jobs.OrchestrationPlan {
+	t.Helper()
+
+	service := jobs.Service{Store: store, Registry: projectRegistry}
+	created, err := service.CreateOrchestrationPlan(ctx, jobs.CreateOrchestrationPlanParams{
+		Resolved: scope.Resolution{
+			Kind:       scope.ScopeProject,
+			ProjectKey: "alpha",
+		},
+		ProjectKey:         "alpha",
+		Objective:          objective,
+		AcceptanceCriteria: defaultOrchestrationAcceptanceCriteria(objective),
+		ChildSlices: []jobs.OrchestrationChildSlice{
+			{
+				ID:             "api",
+				Title:          "Implement API",
+				Objective:      "Implement API changes",
+				WriteScopes:    []string{"internal/api"},
+				Wave:           1,
+				Budget:         jobs.OrchestrationChildBudget{MaxAttempts: 1},
+				ExpectedOutput: "API evidence",
+				ArtifactTarget: "internal/api",
+			},
+			{
+				ID:             "cli",
+				Title:          "Implement CLI",
+				Objective:      "Implement CLI changes",
+				WriteScopes:    []string{"internal/cli"},
+				Wave:           1,
+				Budget:         jobs.OrchestrationChildBudget{MaxAttempts: 1},
+				ExpectedOutput: "CLI evidence",
+				ArtifactTarget: "internal/cli",
+			},
+		},
+		VerificationCommands: defaultOrchestrationVerificationCommands("alpha"),
+		Reviewer:             defaultOrchestrationReviewer(),
+		ApprovalState:        "approved",
+		RequestedBy:          "operator",
+		Key:                  key,
+		ExecutionIntent:      "governance",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrchestrationPlan(approved) error = %v", err)
+	}
+	return created
 }
