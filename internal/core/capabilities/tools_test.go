@@ -100,6 +100,27 @@ func TestBuiltinToolDescriptorsExposeCurationMetadata(t *testing.T) {
 	}
 }
 
+func TestCuratedSoftwareWorkBuiltinDescriptors(t *testing.T) {
+	t.Parallel()
+
+	descriptors := BuiltinToolDescriptors(catalog.BuiltinDefinitions())
+	for _, key := range []string{"code.edit", "tests.run", "pull_request.create", "api.call"} {
+		descriptor, ok := descriptors[key]
+		if !ok {
+			t.Fatalf("missing %s", key)
+		}
+		if descriptor.Curation.Status != "curated" {
+			t.Fatalf("%s curation status = %q, want curated", key, descriptor.Curation.Status)
+		}
+		if descriptor.InputSchema.Type != "object" {
+			t.Fatalf("%s input schema type = %q, want object", key, descriptor.InputSchema.Type)
+		}
+		if descriptor.OutputSchema.Type != "object" {
+			t.Fatalf("%s output schema type = %q, want object", key, descriptor.OutputSchema.Type)
+		}
+	}
+}
+
 func TestRegistryDoesNotDefinePluginKind(t *testing.T) {
 	t.Parallel()
 
