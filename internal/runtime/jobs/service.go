@@ -2545,15 +2545,6 @@ func (service Service) admitDirectTask(ctx context.Context, task sqlite.Task, pr
 		}, nil
 	}
 
-	if intent.Mutating && mutationRequiresIsolatedWorktree(manifest) {
-		return admissionDecision{
-			Outcome:       admissionBlocked,
-			BlockedReason: "mutation_requires_isolated_worktree",
-			LastError:     fmt.Sprintf("policy_denied: project %q requires an isolated task worktree before mutation", manifest.Key),
-			FailureCode:   recovery.FailureCodeWorkspacePolicyDenied,
-		}, nil
-	}
-
 	return admissionDecision{Outcome: admissionDispatchable}, nil
 }
 

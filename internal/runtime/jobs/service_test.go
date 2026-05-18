@@ -961,6 +961,86 @@ func TestExecuteTaskWithRequestDoesNotAcceptCallerSandboxIsolationForReadOnly(t 
 	}
 }
 
+func TestExecuteTaskWithRequestCreatesLeaseForMutatingTask(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openJobStore(t)
+	defer store.Close()
+
+	registry := writeRegistry(t)
+	executor := &capturingJobExecutor{
+		key: "codex_headless",
+		result: contract.ExecutionResult{
+			Status: "completed",
+			Output: "task complete",
+		},
+	}
+	service := Service{
+		Store:          store,
+		Registry:       registry,
+		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		ExecutorConfig: mustLoadExecutorConfig(t),
+		Transitions:    projects.Service{Store: store},
+		Leases: leases.Manager{
+			Store:        store,
+			Git:          &jobTestGit{},
+			WorktreeRoot: t.TempDir(),
+		},
+		Now: time.Now,
+	}
+
+	task, err := service.CreateTask(ctx, CreateTaskParams{
+		Resolved: scope.Resolution{
+			Kind:       scope.ScopeProject,
+			ProjectKey: "alpha",
+		},
+		Title:                 "Implement delegated prompt",
+		RequestedBy:           "test",
+		ExecutionIntent:       "mutation",
+		ExecutionIntentSource: "test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	project, err := store.GetProjectByKey(ctx, "alpha")
+	if err != nil {
+		t.Fatalf("GetProjectByKey(alpha) error = %v", err)
+	}
+	if _, err := service.Transitions.SetTransitionState(ctx, projects.TransitionStateInput{
+		ProjectID:   project.ID,
+		Actor:       projects.TransitionControllerOdinOS,
+		TargetState: projects.TransitionStateCutover,
+		ChangedBy:   "test",
+	}); err != nil {
+		t.Fatalf("SetTransitionState(cutover) error = %v", err)
+	}
+
+	outcome, err := service.ExecuteTaskWithRequest(ctx, task.ID, ExecutionRequest{})
+	if err != nil {
+		t.Fatalf("ExecuteTaskWithRequest() error = %v", err)
+	}
+	if outcome.Run == nil || outcome.Run.Status != "completed" {
+		t.Fatalf("ExecutionOutcome = %+v, want completed run", outcome)
+	}
+	leases, err := store.ListWorktreeLeases(ctx)
+	if err != nil {
+		t.Fatalf("ListWorktreeLeases() error = %v", err)
+	}
+	var lease sqlite.WorktreeLease
+	for _, candidate := range leases {
+		if candidate.TaskID == task.ID && candidate.RunID == outcome.Run.ID {
+			lease = candidate
+			break
+		}
+	}
+	if lease.ID == 0 {
+		t.Fatalf("worktree lease for task/run not found in %+v", leases)
+	}
+	assertSandboxMetadata(t, executor.lastSpec.Metadata, lease)
+	assertSandboxMetadata(t, executorEvidenceForRun(t, ctx, store, outcome.Run.ID), lease)
+}
+
 func TestExecuteTaskWithRequestWrapsExternalIntakeInRenderedPrompt(t *testing.T) {
 	t.Parallel()
 

@@ -95,6 +95,148 @@ func TestPortalDeliveryAgentCreatesParentAndChildWork(t *testing.T) {
 	}
 }
 
+func TestPortalDeliveryAgentAttachesChildWorktreeLease(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	env := openDelegationEnv(t)
+
+	_, _, result, err := env.Delegations.RunAgent(ctx, RunInput{
+		ResolvedScope: scope.Resolution{Kind: scope.ScopeProject, ProjectKey: "cfipros"},
+		AgentKey:      "portal-delivery-agent",
+		RequestedBy:   "operator",
+		Intent:        "mutation",
+		Inputs: map[string]string{
+			"portal_track": "admin-cfi",
+			"surface":      "dashboard",
+			"goal":         "deliver isolated admin portal dashboard",
+			"intent":       "mutation",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunAgent() error = %v", err)
+	}
+	if len(result.ChildDelegations) == 0 {
+		t.Fatal("ChildDelegations = empty, want delegated children")
+	}
+
+	for _, child := range result.ChildDelegations {
+		if child.MutationMode != "mutation" {
+			t.Fatalf("child.MutationMode = %q, want mutation for %+v", child.MutationMode, child)
+		}
+		if child.WorktreeLeaseID == nil || strings.TrimSpace(child.BranchName) == "" {
+			t.Fatalf("delegation worktree evidence = %+v, want lease id and branch", child)
+		}
+		lease, err := env.Store.GetWorktreeLease(ctx, *child.WorktreeLeaseID)
+		if err != nil {
+			t.Fatalf("GetWorktreeLease(%d) error = %v", *child.WorktreeLeaseID, err)
+		}
+		if child.ChildTaskID == nil || child.ChildRunID == nil {
+			t.Fatalf("delegation child lineage incomplete: %+v", child)
+		}
+		if lease.TaskID != *child.ChildTaskID || lease.RunID != *child.ChildRunID {
+			t.Fatalf("lease task/run = %d/%d, want child %d/%d", lease.TaskID, lease.RunID, *child.ChildTaskID, *child.ChildRunID)
+		}
+		if lease.BranchName != child.BranchName {
+			t.Fatalf("delegation branch = %q, want lease branch %q", child.BranchName, lease.BranchName)
+		}
+	}
+}
+
+func TestPortalDeliveryAgentLeavesReadOnlyDelegationWithoutMutableLease(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	env := openDelegationEnv(t)
+
+	_, _, result, err := env.Delegations.RunAgent(ctx, RunInput{
+		ResolvedScope: scope.Resolution{Kind: scope.ScopeProject, ProjectKey: "cfipros"},
+		AgentKey:      "portal-delivery-agent",
+		RequestedBy:   "operator",
+		Inputs: map[string]string{
+			"portal_track": "admin-cfi",
+			"surface":      "dashboard",
+			"goal":         "inspect admin portal dashboard",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunAgent() error = %v", err)
+	}
+	if len(result.ChildDelegations) == 0 {
+		t.Fatal("ChildDelegations = empty, want delegated children")
+	}
+	for _, child := range result.ChildDelegations {
+		if child.MutationMode != "read_only" {
+			t.Fatalf("child.MutationMode = %q, want read_only for %+v", child.MutationMode, child)
+		}
+		if child.WorktreeLeaseID != nil || strings.TrimSpace(child.BranchName) != "" {
+			t.Fatalf("read-only delegation worktree evidence = %+v, want no mutable lease evidence", child)
+		}
+	}
+}
+
+func TestPortalDeliveryAgentPreservesChildWorktreeLeaseOnFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	env := openDelegationEnvWithExecutors(t, map[string]contract.Executor{
+		"codex_headless": failingDelegationExecutor{
+			StaticExecutor: contract.NewStaticExecutor(
+				"codex_headless",
+				contract.ExecutorClassPlanBackedCLI,
+				contract.HealthReport{Status: contract.HealthStatusHealthy},
+				contract.Capabilities{
+					SupportsHeadlessPlan: true,
+					TaskKinds:            []contract.TaskKind{contract.TaskKindGeneral},
+					Scopes:               []string{"project", "odin-core", "new-project"},
+				},
+			),
+			failingRole: "design_direction",
+		},
+	})
+	setDelegationProjectCutover(t, ctx, env)
+
+	_, _, result, err := env.Delegations.RunAgent(ctx, RunInput{
+		ResolvedScope: scope.Resolution{Kind: scope.ScopeProject, ProjectKey: "cfipros"},
+		AgentKey:      "portal-delivery-agent",
+		RequestedBy:   "operator",
+		Intent:        "mutation",
+		Inputs: map[string]string{
+			"portal_track": "student",
+			"surface":      "dashboard",
+			"goal":         "deliver student portal",
+			"intent":       "mutation",
+		},
+	})
+	if err == nil {
+		t.Fatal("RunAgent() error = nil, want child delegation failure")
+	}
+
+	var failedChild sqlite.Delegation
+	for _, child := range result.ChildDelegations {
+		if child.Role == "design_direction" {
+			failedChild = child
+			break
+		}
+	}
+	if failedChild.ID == 0 {
+		t.Fatalf("failed design delegation not found in %+v", result.ChildDelegations)
+	}
+	if failedChild.Status != "failed" {
+		t.Fatalf("failedChild.Status = %q, want failed", failedChild.Status)
+	}
+	if failedChild.WorktreeLeaseID == nil || strings.TrimSpace(failedChild.BranchName) == "" {
+		t.Fatalf("failed delegation worktree evidence = %+v, want lease id and branch", failedChild)
+	}
+	lease, err := env.Store.GetWorktreeLease(ctx, *failedChild.WorktreeLeaseID)
+	if err != nil {
+		t.Fatalf("GetWorktreeLease(%d) error = %v", *failedChild.WorktreeLeaseID, err)
+	}
+	if lease.BranchName != failedChild.BranchName {
+		t.Fatalf("failedChild.BranchName = %q, want lease branch %q", failedChild.BranchName, lease.BranchName)
+	}
+}
+
 func TestRegistryDelegatableAgentProfileCreatesChildWork(t *testing.T) {
 	t.Parallel()
 
@@ -618,6 +760,23 @@ func openDelegationEnvWithExecutors(t *testing.T, executors map[string]contract.
 		Store:       store,
 		Jobs:        jobsService,
 		Delegations: delegationService,
+	}
+}
+
+func setDelegationProjectCutover(t *testing.T, ctx context.Context, env delegationEnv) {
+	t.Helper()
+
+	project, err := env.Store.GetProjectByKey(ctx, "cfipros")
+	if err != nil {
+		t.Fatalf("GetProjectByKey(cfipros) error = %v", err)
+	}
+	if _, err := env.Jobs.Transitions.SetTransitionState(ctx, projects.TransitionStateInput{
+		ProjectID:   project.ID,
+		Actor:       projects.TransitionControllerOdinOS,
+		TargetState: projects.TransitionStateCutover,
+		ChangedBy:   "test",
+	}); err != nil {
+		t.Fatalf("SetTransitionState(cutover) error = %v", err)
 	}
 }
 

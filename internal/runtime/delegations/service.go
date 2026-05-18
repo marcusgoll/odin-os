@@ -3,8 +3,10 @@ package delegations
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -175,6 +177,10 @@ func (service Service) RetryDelegation(ctx context.Context, delegationID int64) 
 		})
 		if err != nil {
 			return RetryResult{}, fmt.Errorf("attach child run: %w", err)
+		}
+		delegation, err = service.attachDelegationWorktreeForOutcome(ctx, delegation, childTask, outcome)
+		if err != nil {
+			return RetryResult{}, err
 		}
 	}
 	delegation, err = service.Store.UpdateDelegationStatus(ctx, sqlite.UpdateDelegationStatusParams{
@@ -497,6 +503,10 @@ func (service Service) runChildDelegation(ctx context.Context, parentTask sqlite
 		if err != nil {
 			return sqlite.Delegation{}, fmt.Errorf("attach child run: %w", err)
 		}
+		delegation, err = service.attachDelegationWorktreeForOutcome(ctx, delegation, childTask, outcome)
+		if err != nil {
+			return sqlite.Delegation{}, err
+		}
 	}
 	delegation, err = service.Store.UpdateDelegationStatus(ctx, sqlite.UpdateDelegationStatusParams{
 		DelegationID: delegation.ID,
@@ -513,6 +523,47 @@ func (service Service) runChildDelegation(ctx context.Context, parentTask sqlite
 		return delegation, fmt.Errorf("execute child task: %w", execErr)
 	}
 	return delegation, nil
+}
+
+func (service Service) attachDelegationWorktreeForOutcome(ctx context.Context, delegation sqlite.Delegation, childTask sqlite.Task, outcome jobsvc.ExecutionOutcome) (sqlite.Delegation, error) {
+	if outcome.Run == nil {
+		return delegation, nil
+	}
+	lease, err := service.Store.GetActiveWorktreeLeaseByTaskRun(ctx, childTask.ID, outcome.Run.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		lease, err = service.worktreeLeaseByTaskRun(ctx, childTask.ID, outcome.Run.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return delegation, nil
+		}
+	}
+	if err != nil {
+		return sqlite.Delegation{}, fmt.Errorf("load child worktree lease: %w", err)
+	}
+	if lease.ID == 0 {
+		return delegation, nil
+	}
+	attached, err := service.Store.AttachDelegationWorktree(ctx, sqlite.AttachDelegationWorktreeParams{
+		DelegationID:    delegation.ID,
+		WorktreeLeaseID: &lease.ID,
+		BranchName:      lease.BranchName,
+	})
+	if err != nil {
+		return sqlite.Delegation{}, fmt.Errorf("attach child worktree lease: %w", err)
+	}
+	return attached, nil
+}
+
+func (service Service) worktreeLeaseByTaskRun(ctx context.Context, taskID int64, runID int64) (sqlite.WorktreeLease, error) {
+	leases, err := service.Store.ListWorktreeLeases(ctx)
+	if err != nil {
+		return sqlite.WorktreeLease{}, err
+	}
+	for _, lease := range leases {
+		if lease.TaskID == taskID && lease.RunID == runID {
+			return lease, nil
+		}
+	}
+	return sqlite.WorktreeLease{}, sql.ErrNoRows
 }
 
 func (service Service) retryResult(ctx context.Context, delegation sqlite.Delegation, retried bool, reason string) (RetryResult, error) {
