@@ -10,8 +10,16 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/term"
+	"odin-os/internal/app/bootstrap"
+	clioverview "odin-os/internal/cli/overview"
+	"odin-os/internal/cli/scope"
+	healthsvc "odin-os/internal/runtime/health"
 )
 
 var ErrUnavailableTelemetry = errors.New("unavailable telemetry")
@@ -95,8 +103,115 @@ func renderFrame(ctx context.Context, client Client, stdout io.Writer, clear boo
 			return err
 		}
 	}
-	_, err = io.WriteString(stdout, RenderOverview(model))
+	_, err = io.WriteString(stdout, RenderOverviewLegacy(model))
 	return err
+}
+
+func RunWithApp(ctx context.Context, app bootstrap.App, resolved scope.Resolution, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("tui", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	once := flags.Bool("once", false, "render once and exit")
+	interval := flags.Duration("interval", 5*time.Second, "refresh interval for continuous mode")
+	noClear := flags.Bool("no-clear", false, "do not clear the terminal between continuous refresh frames")
+	legacy := flags.Bool("legacy", false, "use legacy telemetry renderer")
+	_ = flags.String("prometheus-url", "http://127.0.0.1:9090", "Prometheus base URL (legacy only)")
+	_ = flags.String("loki-url", "http://127.0.0.1:3100", "Loki base URL (legacy only)")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprintln(stdout, "usage: odin tui [--once] [--interval 5s] [--no-clear] [--legacy]")
+		}
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected odin tui argument: %s", flags.Arg(0))
+	}
+	if *interval <= 0 {
+		return errors.New("odin tui --interval must be greater than zero")
+	}
+	if *legacy {
+		// Strip --legacy from args before delegating to the legacy renderer
+		legacyArgs := make([]string, 0, len(args))
+		for _, a := range args {
+			if a == "--legacy" {
+				continue
+			}
+			legacyArgs = append(legacyArgs, a)
+		}
+		return Run(ctx, legacyArgs, stdout)
+	}
+	return runDashboard(ctx, app, resolved, stdout, *interval, !*noClear, *once)
+}
+
+func runDashboard(ctx context.Context, app bootstrap.App, resolved scope.Resolution, stdout io.Writer, interval time.Duration, clear, once bool) error {
+	render := func() error {
+		width, height, err := term.GetSize(os.Stdout.Fd())
+		if err != nil {
+			width = 120
+			height = 40
+		}
+
+		health := healthsvc.Service{DB: app.Store.DB()}
+		registryHealthy := len(app.RegistryDiagnostics) == 0
+		report, ready, err := health.Readiness(ctx, registryHealthy)
+		readinessStatus := "unknown"
+		healthStatus := "unknown"
+		if err == nil {
+			if ready {
+				readinessStatus = "ready"
+			} else {
+				readinessStatus = "not_ready"
+			}
+			healthStatus = string(report.Status)
+		}
+
+		binaryPath, _ := os.Executable()
+		service := clioverview.Service{
+			Store:            app.Store,
+			Registry:         app.Registry,
+			RegistrySnapshot: app.RegistrySnapshot,
+			ReadinessStatus:  readinessStatus,
+			HealthStatus:     healthStatus,
+			BinaryPath:       binaryPath,
+			SourceRoot:       app.RepoRoot,
+		}
+		view, err := service.Build(ctx, resolved)
+		if err != nil {
+			if clear {
+				_, _ = io.WriteString(stdout, clearScreen)
+			}
+			_, _ = io.WriteString(stdout, lipgloss.NewStyle().Foreground(colorRed).Render("Error: "+err.Error())+"\n")
+			return nil
+		}
+
+		if clear {
+			if _, err := io.WriteString(stdout, clearScreen); err != nil {
+				return err
+			}
+		}
+		_, err = io.WriteString(stdout, RenderDashboard(view, width, height)+"\n")
+		return err
+	}
+
+	if once {
+		return render()
+	}
+	for {
+		if err := render(); err != nil {
+			return err
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return nil
+		case <-timer.C:
+		}
+	}
 }
 
 func (c Client) QueryOverview(ctx context.Context) (Model, error) {

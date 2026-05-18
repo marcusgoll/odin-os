@@ -7,7 +7,7 @@ import (
 
 const renderWidth = 76
 
-func RenderOverview(model Model) string {
+func RenderOverviewLegacy(model Model) string {
 	status := strings.ToUpper(model.Status)
 	if status == "" || !model.TelemetryAvailable || model.TelemetryStale {
 		status = "UNKNOWN"

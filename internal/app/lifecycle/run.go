@@ -88,16 +88,18 @@ const restoreUsage = "usage: odin restore <archive-path> <destination-root>"
 const verifyBackupUsage = "usage: odin verify-backup <archive-path>"
 
 var (
-	serveTaskLoopInterval     = 1 * time.Second
-	serveFollowUpLoopInterval = 1 * time.Second
-	serveMediaLoopInterval    = 30 * time.Second
-	serveSelfHealLoopInterval = 30 * time.Second
-	serveMetricsLoopInterval  = 1 * time.Minute
-	serveOperationTimeout     = 30 * time.Second
-	serveInitialHealthRetry   = 1 * time.Second
-	serveHealthConfig         = healthsvc.DefaultConfig()
-	serveListen               = net.Listen
-	runTUI                    = tui.Run
+	serveTaskLoopInterval         = 1 * time.Second
+	serveFollowUpLoopInterval     = 1 * time.Second
+	serveMediaLoopInterval        = 30 * time.Second
+	serveSelfHealLoopInterval     = 30 * time.Second
+	serveMetricsLoopInterval      = 1 * time.Minute
+	serveOperationTimeout         = 30 * time.Second
+	serveNotificationRouteTimeout = 2 * time.Second
+	serveInitialHealthRetry       = 1 * time.Second
+	serveHealthConfig             = healthsvc.DefaultConfig()
+	serveListen                   = net.Listen
+	runTUI                        = tui.Run
+	runTUIWithApp                 = tui.RunWithApp
 )
 
 type serveLoopConfig struct {
@@ -160,6 +162,7 @@ type healthLoopDeps struct {
 	Executors          map[string]contract.Executor
 	ExecutorConfig     executorrouter.Config
 	RegistryHealthy    bool
+	RegistryRoot       string
 	ProjectionSurfaces []string
 	ShutdownRequested  *atomic.Bool
 	BootID             string
@@ -311,7 +314,11 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "capabilities":
 		return runCapabilities(ctx, app, args[1:], stdout)
 	case "tui":
-		return runTUI(ctx, args[1:], stdout)
+		state, err := loadCLIState(app)
+		if err != nil {
+			return err
+		}
+		return runTUIWithApp(ctx, app, state.Scope, args[1:], stdout)
 	case "status":
 		return runStatus(ctx, app, cfg, args[1:], stdout)
 	case "legacy":
@@ -513,13 +520,9 @@ func runOverview(ctx context.Context, app bootstrap.App, args []string, stdout i
 func overviewRuntimeStatus(ctx context.Context, app bootstrap.App) (string, string) {
 	health := healthsvc.Service{DB: app.Store.DB()}
 	registryHealthy := len(app.RegistryDiagnostics) == 0
-	report, err := health.Doctor(ctx, registryHealthy)
+	report, ready, err := health.Readiness(ctx, registryHealthy)
 	if err != nil {
 		return "unknown", "unknown"
-	}
-	_, ready, err := health.Readiness(ctx, registryHealthy)
-	if err != nil {
-		return "unknown", string(report.Status)
 	}
 	if ready {
 		return "ready", string(report.Status)
@@ -956,7 +959,7 @@ func runDoctor(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 		return err
 	}
 
-	report, err := newHealthService(app, healthsvc.DefaultConfig(), cfg).Doctor(ctx, len(app.RegistryDiagnostics) == 0)
+	report, _, err := newHealthService(app, healthsvc.DefaultConfig(), cfg).Readiness(ctx, len(app.RegistryDiagnostics) == 0)
 	if err != nil {
 		return err
 	}
@@ -2347,6 +2350,7 @@ func createTaskFromReviewedIntake(ctx context.Context, app bootstrap.App, item s
 	}.CreateTaskOnce(ctx, jobs.CreateTaskParams{
 		Resolved:              resolved,
 		Title:                 item.Subject,
+		AcceptanceCriteria:    intakeAcceptanceCriteria(item),
 		RequestedBy:           "intake_review:" + rawIntakeKey(item.ID),
 		Key:                   reviewedIntakeWorkItemKey(item.ID),
 		WorkKind:              workKind,
@@ -2355,6 +2359,39 @@ func createTaskFromReviewedIntake(ctx context.Context, app bootstrap.App, item s
 		ExecutionIntentSource: intent.ExecutionIntentSource,
 	})
 	return result.Task, result.Created, err
+}
+
+func intakeAcceptanceCriteria(item sqlite.IntakeItem) []string {
+	var facts struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(item.SourceFactsJSON), &facts); err != nil || len(facts.Payload) == 0 {
+		return nil
+	}
+	var payload struct {
+		Acceptance         json.RawMessage `json:"acceptance"`
+		AcceptanceCriteria json.RawMessage `json:"acceptance_criteria"`
+	}
+	if err := json.Unmarshal(facts.Payload, &payload); err != nil {
+		return nil
+	}
+	criteria := append(jsonStringList(payload.Acceptance), jsonStringList(payload.AcceptanceCriteria)...)
+	return sqlite.NormalizeAcceptanceCriteria(criteria)
+}
+
+func jsonStringList(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		return []string{single}
+	}
+	return nil
 }
 
 func reviewedIntakeWorkItemKey(id int64) string {
@@ -5161,7 +5198,7 @@ func runStatus(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(map[string]any{
-			"health":                       string(summary.Status),
+			"health":                       string(readinessReport.Status),
 			"pending_approvals":            len(snapshot.ApprovalsWaiting),
 			"registry_healthy":             summary.RegistryHealthy,
 			"generated_at":                 snapshot.GeneratedAt,
@@ -5178,7 +5215,7 @@ func runStatus(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 
 	companionSwarmCount := len(snapshot.CompanionSwarms)
 	_, err = fmt.Fprintf(stdout, "health=%s pending_approvals=%d stalled_runs=%d active_runs=%d project_transitions=%d companion_swarms=%d registry_healthy=%t worker_dispatch=%s dry_run=%t read_only=%t\n",
-		summary.Status,
+		readinessReport.Status,
 		len(snapshot.ApprovalsWaiting),
 		len(snapshot.StalledRuns),
 		len(snapshot.ActiveRuns),
@@ -5316,6 +5353,17 @@ func newJobService(app bootstrap.App) servedJobService {
 			Now:   time.Now,
 		},
 	}
+}
+
+func newGoalService(app bootstrap.App) goalruntime.Service {
+	service := goalruntime.NewService(app.Store)
+	service.Delegations = delegationsvc.Service{
+		Store:            app.Store,
+		Jobs:             newJobService(app).Service,
+		Checkpoints:      checkpoints.Service{Store: app.Store},
+		RegistrySnapshot: app.RegistrySnapshot,
+	}
+	return service
 }
 
 type servedCommandService struct {
@@ -5501,7 +5549,11 @@ func applyRuntimeEnvDefaults(fileEnv map[string]string) {
 		"ODIN_NOW",
 		"ODIN_MEDIA_CONFIG",
 		"ODIN_PROJECTS_OVERLAY",
+		"ODIN_CORE_GIT_ROOT",
 		"ODIN_CODEX_DRIVER",
+		"ODIN_CODEX_HOST_DRIVER_SOCKET",
+		"ODIN_BROWSER_HANDOFF_RUNNER",
+		"ODIN_BROWSER_HANDOFF_BASE_URL",
 	} {
 		if strings.TrimSpace(os.Getenv(key)) != "" {
 			continue
@@ -6106,7 +6158,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		Now:               now,
 		ShutdownRequested: &shutdownRequested,
 	}
-	goalService := goalruntime.NewService(app.Store)
+	goalService := newGoalService(app)
 	socialService := socialcopilot.Service{
 		Store:    app.Store,
 		Registry: app.Registry,
@@ -6138,6 +6190,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		Executors:          app.Executors,
 		ExecutorConfig:     app.ExecutorConfig,
 		RegistryHealthy:    len(app.RegistryDiagnostics) == 0,
+		RegistryRoot:       filepath.Join(app.RepoRoot, "registry"),
 		ProjectionSurfaces: bootstrap.ServiceOwnedProjectionSurfaces(),
 		ShutdownRequested:  &shutdownRequested,
 		BootID:             bootID,
@@ -6188,6 +6241,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 					RuntimeRoot: cfg.RuntimeRoot,
 					Logger:      logger,
 				},
+				N8NWebhookToken:     os.Getenv("ODIN_N8N_WEBHOOK_TOKEN"),
 				GitHubWebhookSecret: os.Getenv("ODIN_GITHUB_WEBHOOK_SECRET"),
 				GitHubIssueIngester: triggers.Service{Store: app.Store, Registry: app.Registry},
 			}),
@@ -6565,6 +6619,13 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 		markRuntimeDegraded(ctx, deps, logger, "projection freshness refresh failed", err)
 		return
 	}
+	if err := bootstrap.RefreshSourceFreshness(ctx, deps.Store, deps.RegistryRoot, deps.RegistryHealthy, "serve.health_loop"); err != nil {
+		setImmediateNotReady(deps.Health, true)
+		writeNotReadyFlag(logger, deps.RuntimeRoot, "source freshness refresh failed")
+		logBackgroundError(logger, "source_freshness", err)
+		markRuntimeDegraded(ctx, deps, logger, "source freshness refresh failed", err)
+		return
+	}
 	if _, err := deps.RuntimeState.Heartbeat(ctx, runtimestate.HeartbeatInput{BootID: deps.BootID}); err != nil {
 		setImmediateNotReady(deps.Health, true)
 		writeNotReadyFlag(logger, deps.RuntimeRoot, "runtime heartbeat failed")
@@ -6572,10 +6633,6 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 		markRuntimeDegraded(ctx, deps, logger, "runtime heartbeat failed", err)
 		return
 	}
-	if _, err := deps.Notifications.RoutePendingEvents(ctx); err != nil {
-		logBackgroundError(logger, "notifications", err)
-	}
-
 	report, safeToDispatch, err := deps.Health.DispatchReport(ctx, deps.RegistryHealthy)
 	if err != nil {
 		setImmediateNotReady(deps.Health, true)
@@ -6615,6 +6672,11 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 		}
 		setImmediateNotReady(deps.Health, false)
 		clearNotReadyFlag(logger, deps.RuntimeRoot)
+		notificationCtx, cancel := context.WithTimeout(ctx, serveNotificationRouteTimeout)
+		if _, err := deps.Notifications.RoutePendingEvents(notificationCtx); err != nil {
+			logBackgroundError(logger, "notifications", err)
+		}
+		cancel()
 		return
 	}
 
@@ -6733,6 +6795,12 @@ func runFollowUpCycle(ctx context.Context, followUpService followups.Service, no
 
 		if obligation.DueStatus(now) != followups.StatusDue {
 			continue
+		}
+
+		if _, err := followUpService.Store.GetTaskByFollowUpOccurrence(ctx, obligation.ID, obligation.OccurrenceKey()); err == nil {
+			continue
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return mutated, err
 		}
 
 		taskKey := followUpTaskKey(obligation)

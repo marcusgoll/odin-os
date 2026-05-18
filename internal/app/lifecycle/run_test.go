@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"odin-os/internal/app/bootstrap"
 	clioverview "odin-os/internal/cli/overview"
+	"odin-os/internal/cli/scope"
 	"odin-os/internal/cli/tui"
 	"odin-os/internal/core/capabilities"
 	"odin-os/internal/core/initiatives"
@@ -398,13 +400,13 @@ func TestRunOverviewTextUsesCanonicalBoard(t *testing.T) {
 func TestRunTUIOnceInvokesRunner(t *testing.T) {
 	root := testRepoRoot(t)
 
-	original := runTUI
+	original := runTUIWithApp
 	t.Cleanup(func() {
-		runTUI = original
+		runTUIWithApp = original
 	})
 
 	called := false
-	runTUI = func(ctx context.Context, args []string, stdout io.Writer) error {
+	runTUIWithApp = func(ctx context.Context, app bootstrap.App, resolved scope.Resolution, args []string, stdout io.Writer) error {
 		called = true
 		if len(args) != 1 || args[0] != "--once" {
 			t.Fatalf("tui args = %v, want [--once]", args)
@@ -432,11 +434,12 @@ func TestRunTUIMissingPrometheusReturnsControlledError(t *testing.T) {
 	err := Run(context.Background(), root, []string{
 		"tui",
 		"--once",
+		"--legacy",
 		"--prometheus-url", "http://127.0.0.1:1",
 		"--loki-url", "http://127.0.0.1:1",
 	}, strings.NewReader(""), &stdout)
 	if !errors.Is(err, tui.ErrUnavailableTelemetry) {
-		t.Fatalf("Run(tui --once) error = %v, want ErrUnavailableTelemetry", err)
+		t.Fatalf("Run(tui --once --legacy) error = %v, want ErrUnavailableTelemetry", err)
 	}
 	if strings.Contains(strings.ToUpper(stdout.String()), "HEALTHY") {
 		t.Fatalf("stdout = %q, must not report healthy when Prometheus is missing", stdout.String())
@@ -2282,7 +2285,7 @@ func TestRunIntakeApprovalResolutionPromotesOrDeniesRiskyIntake(t *testing.T) {
 
 	root := testRepoRoot(t)
 	payloadPath := filepath.Join(t.TempDir(), "payload.json")
-	if err := os.WriteFile(payloadPath, []byte(`{"body":"risky production request"}`), 0o644); err != nil {
+	if err := os.WriteFile(payloadPath, []byte(`{"body":"risky production request","acceptance":["Intake-created work keeps acceptance criteria","Dispatcher can render the promoted work prompt"]}`), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
@@ -2347,6 +2350,22 @@ func TestRunIntakeApprovalResolutionPromotesOrDeniesRiskyIntake(t *testing.T) {
 	}
 	if approved.Decision != "approved" || !approved.WorkCreated || approved.WorkItem.ID == 0 || approved.WorkItem.Key == "" {
 		t.Fatalf("approve output = %+v, want approved work creation", approved)
+	}
+	app, err := bootstrap.Load(context.Background(), root, root)
+	if err != nil {
+		t.Fatalf("bootstrap.Load() error = %v", err)
+	}
+	defer app.Store.Close()
+	approvedTask, err := app.Store.GetTask(context.Background(), approved.WorkItem.ID)
+	if err != nil {
+		t.Fatalf("GetTask(approved work) error = %v", err)
+	}
+	wantCriteria := []string{
+		"Intake-created work keeps acceptance criteria",
+		"Dispatcher can render the promoted work prompt",
+	}
+	if !reflect.DeepEqual(approvedTask.AcceptanceCriteria, wantCriteria) {
+		t.Fatalf("approved task acceptance criteria = %#v, want %#v", approvedTask.AcceptanceCriteria, wantCriteria)
 	}
 
 	var repeatApproveOutput bytes.Buffer

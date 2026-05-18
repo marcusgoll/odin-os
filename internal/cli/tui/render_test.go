@@ -8,7 +8,7 @@ import (
 func TestRenderOverviewShowsUnknownWhenTelemetryIsStale(t *testing.T) {
 	t.Parallel()
 
-	output := RenderOverview(Model{
+	output := RenderOverviewLegacy(Model{
 		TelemetryAvailable: true,
 		Status:             "healthy",
 		HealthScore:        99,
@@ -22,7 +22,7 @@ func TestRenderOverviewShowsUnknownWhenTelemetryIsStale(t *testing.T) {
 func TestRenderOverviewStableTextOutput(t *testing.T) {
 	t.Parallel()
 
-	output := RenderOverview(Model{
+	output := RenderOverviewLegacy(Model{
 		TelemetryAvailable: true,
 		Status:             "degraded",
 		HealthScore:        87,
@@ -52,7 +52,7 @@ func TestRenderOverviewStableTextOutput(t *testing.T) {
 func TestRenderOverviewShowsActionRequiredPanel(t *testing.T) {
 	t.Parallel()
 
-	output := RenderOverview(Model{
+	output := RenderOverviewLegacy(Model{
 		TelemetryAvailable:      true,
 		Status:                  "degraded",
 		HealthScore:             87,
@@ -82,7 +82,7 @@ func TestRenderOverviewShowsActionRequiredPanel(t *testing.T) {
 func TestRenderOverviewUsesBoxedCockpitLayout(t *testing.T) {
 	t.Parallel()
 
-	output := RenderOverview(Model{
+	output := RenderOverviewLegacy(Model{
 		TelemetryAvailable: true,
 		Status:             "degraded",
 		HealthScore:        87,
@@ -113,7 +113,7 @@ func TestRenderOverviewUsesBoxedCockpitLayout(t *testing.T) {
 func TestRenderOverviewShowsUnavailableLogs(t *testing.T) {
 	t.Parallel()
 
-	output := RenderOverview(Model{
+	output := RenderOverviewLegacy(Model{
 		TelemetryAvailable: true,
 		Status:             "healthy",
 		HealthScore:        100,
