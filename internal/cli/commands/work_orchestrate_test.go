@@ -184,6 +184,83 @@ func TestRunWorkOrchestrateStartReusesExistingMaterialization(t *testing.T) {
 	}
 }
 
+func TestRunWorkOrchestrateReviewBlocksOnUnresolvedRisks(t *testing.T) {
+	ctx := context.Background()
+	store := openWorkCommandStore(t)
+	defer store.Close()
+	projectRegistry := commandProjectRegistry(t)
+
+	plan := mustCreateApprovedWorkOrchestratePlan(t, ctx, store, projectRegistry, "Ship feature", "orchestration-plan-ship-feature")
+	var startOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", plan.Task.Key, "--json"}, &startOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate start) error = %v", err)
+	}
+	mustCreateOrchestrationProducerResults(t, ctx, store, plan.Task.ID)
+
+	var output strings.Builder
+	err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "review", "--task", plan.Task.Key, "--summary", "Review blocked", "--evidence", "go test ./...", "--risk", "manual verification missing", "--json"}, &output)
+	if err != nil {
+		t.Fatalf("RunWork(orchestrate review) error = %v", err)
+	}
+
+	var payload struct {
+		ShippingGateState string `json:"shipping_gate_state"`
+		TerminalReason    string `json:"terminal_reason"`
+	}
+	if err := json.Unmarshal([]byte(output.String()), &payload); err != nil {
+		t.Fatalf("decode output %q: %v", output.String(), err)
+	}
+	if payload.ShippingGateState != "blocked" || payload.TerminalReason != "swarm_unresolved_risks" {
+		t.Fatalf("review payload gate/reason = %s/%s, want blocked/swarm_unresolved_risks", payload.ShippingGateState, payload.TerminalReason)
+	}
+}
+
+func TestRunWorkOrchestrateStatusReportsShippingGate(t *testing.T) {
+	ctx := context.Background()
+	store := openWorkCommandStore(t)
+	defer store.Close()
+	projectRegistry := commandProjectRegistry(t)
+
+	plan := mustCreateApprovedWorkOrchestratePlan(t, ctx, store, projectRegistry, "Ship feature", "orchestration-plan-ship-feature")
+	var startOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", plan.Task.Key, "--json"}, &startOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate start) error = %v", err)
+	}
+	mustCreateOrchestrationProducerResults(t, ctx, store, plan.Task.ID)
+
+	var reviewOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "review", "--task", plan.Task.Key, "--summary", "Review approved", "--evidence", "go test ./...", "--json"}, &reviewOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate review) error = %v", err)
+	}
+
+	var statusOutput strings.Builder
+	err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "status", "--task", plan.Task.Key, "--json"}, &statusOutput)
+	if err != nil {
+		t.Fatalf("RunWork(orchestrate status) error = %v", err)
+	}
+
+	var payload struct {
+		ChildCount          int    `json:"child_count"`
+		CompletedChildCount int    `json:"completed_child_count"`
+		ReviewerState       string `json:"reviewer_state"`
+		VerificationState   string `json:"verification_state"`
+		ShippingGateState   string `json:"shipping_gate_state"`
+		TerminalReason      string `json:"terminal_reason"`
+	}
+	if err := json.Unmarshal([]byte(statusOutput.String()), &payload); err != nil {
+		t.Fatalf("decode output %q: %v", statusOutput.String(), err)
+	}
+	if payload.ChildCount != 3 || payload.CompletedChildCount != 3 {
+		t.Fatalf("child counts = %d/%d, want 3/3", payload.CompletedChildCount, payload.ChildCount)
+	}
+	if payload.ReviewerState != "received" || payload.VerificationState != "received" || payload.ShippingGateState != "ready" {
+		t.Fatalf("gate = %s/%s/%s, want received/received/ready", payload.ReviewerState, payload.VerificationState, payload.ShippingGateState)
+	}
+	if payload.TerminalReason != "orchestration_shipping_ready" {
+		t.Fatalf("terminal_reason = %q, want orchestration_shipping_ready", payload.TerminalReason)
+	}
+}
+
 func TestRunWorkOrchestrateStartRejectsUnapprovedPlan(t *testing.T) {
 	ctx := context.Background()
 	store := openWorkCommandStore(t)
@@ -401,4 +478,31 @@ func mustCreateApprovedWorkOrchestratePlan(t *testing.T, ctx context.Context, st
 		t.Fatalf("CreateOrchestrationPlan(approved) error = %v", err)
 	}
 	return created
+}
+
+func mustCreateOrchestrationProducerResults(t *testing.T, ctx context.Context, store *sqlite.Store, parentTaskID int64) {
+	t.Helper()
+
+	delegations, err := store.ListDelegations(ctx, sqlite.ListDelegationsParams{ParentTaskID: &parentTaskID})
+	if err != nil {
+		t.Fatalf("ListDelegations() error = %v", err)
+	}
+	producerCount := 0
+	for _, delegation := range delegations {
+		if isOrchestrationReviewerDelegation(delegation) {
+			continue
+		}
+		producerCount++
+		if _, err := store.CreateDelegationArtifact(ctx, sqlite.CreateDelegationArtifactParams{
+			DelegationID: delegation.ID,
+			ArtifactType: "result",
+			Summary:      delegation.DelegationKey + " complete",
+			DetailsJSON:  `{"status":"completed","confidence":0.8,"evidence_refs":["branch"],"unresolved_risks":[],"proposed_next_actions":[],"proposed_memory_candidates":[]}`,
+		}); err != nil {
+			t.Fatalf("CreateDelegationArtifact(%s) error = %v", delegation.DelegationKey, err)
+		}
+	}
+	if producerCount == 0 {
+		t.Fatalf("no producer delegations found for parent task %d", parentTaskID)
+	}
 }

@@ -129,11 +129,34 @@ type CompanionSwarmView struct {
 	BudgetBacklogCount       int     `json:"budget_backlog_count"`
 }
 
+type OrchestrationView struct {
+	ParentTaskID             int64  `json:"parent_task_id"`
+	ParentTaskKey            string `json:"parent_task_key"`
+	ProjectKey               string `json:"project_key"`
+	Status                   string `json:"status"`
+	TerminalReason           string `json:"terminal_reason,omitempty"`
+	PlanVersion              int    `json:"plan_version"`
+	DelegationCount          int    `json:"delegation_count"`
+	CompletedDelegationCount int    `json:"completed_delegation_count"`
+	ReviewerState            string `json:"reviewer_state"`
+	VerificationState        string `json:"verification_state"`
+	ShippingGate             string `json:"shipping_gate"`
+}
+
 type swarmContractDetails struct {
 	Swarm struct {
 		RequestedBudget int    `json:"requested_budget"`
 		ConvergenceMode string `json:"convergence_mode"`
 	} `json:"swarm"`
+}
+
+type orchestrationArtifactEnvelope struct {
+	Type              string `json:"type"`
+	Version           int    `json:"version"`
+	ReviewerState     string `json:"reviewer_state"`
+	VerificationState string `json:"verification_state"`
+	ShippingGate      string `json:"shipping_gate"`
+	TerminalReason    string `json:"terminal_reason"`
 }
 
 type ProjectTransitionView struct {
@@ -881,6 +904,105 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 		views = append(views, acc.view)
 	}
 	return views, nil
+}
+
+func GetOrchestrationView(ctx context.Context, queryer Queryer, taskRef string) (OrchestrationView, error) {
+	taskRef = strings.TrimSpace(taskRef)
+	if taskRef == "" {
+		return OrchestrationView{}, fmt.Errorf("task is required")
+	}
+	query := `
+		SELECT
+			t.id,
+			t.key,
+			p.key,
+			t.status,
+			t.terminal_reason,
+			t.artifacts_json,
+			d.id,
+			d.delegation_key,
+			d.role,
+			d.action_key,
+			d.artifact_target,
+			d.mutation_mode,
+			(SELECT COUNT(*)
+			 FROM delegation_artifacts da
+			 WHERE da.delegation_id = d.id
+			   AND da.artifact_type = 'result')
+		FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		LEFT JOIN delegations d ON d.parent_task_id = t.id
+		WHERE t.work_kind = 'orchestration_plan'
+		  AND (t.key = ? OR CAST(t.id AS TEXT) = ?)
+		ORDER BY d.id ASC
+	`
+	rows, err := queryer.QueryContext(ctx, query, taskRef, taskRef)
+	if err != nil {
+		return OrchestrationView{}, err
+	}
+	defer rows.Close()
+
+	var view OrchestrationView
+	seen := false
+	for rows.Next() {
+		var (
+			taskID              int64
+			taskKey             string
+			projectKey          string
+			status              string
+			terminalReason      string
+			artifactsJSON       string
+			delegationID        sql.NullInt64
+			delegationKey       sql.NullString
+			role                sql.NullString
+			actionKey           sql.NullString
+			artifactTarget      sql.NullString
+			mutationMode        sql.NullString
+			resultArtifactCount int
+		)
+		if err := rows.Scan(&taskID, &taskKey, &projectKey, &status, &terminalReason, &artifactsJSON, &delegationID, &delegationKey, &role, &actionKey, &artifactTarget, &mutationMode, &resultArtifactCount); err != nil {
+			return OrchestrationView{}, err
+		}
+		if !seen {
+			view.ParentTaskID = taskID
+			view.ParentTaskKey = taskKey
+			view.ProjectKey = projectKey
+			view.Status = status
+			view.TerminalReason = strings.TrimSpace(terminalReason)
+			view.PlanVersion, view.ReviewerState, view.VerificationState, view.ShippingGate = parseOrchestrationArtifacts(artifactsJSON)
+			seen = true
+		}
+		if !delegationID.Valid {
+			continue
+		}
+		view.DelegationCount++
+		if resultArtifactCount > 0 {
+			view.CompletedDelegationCount++
+		}
+		if isProjectionOrchestrationReviewerDelegation(delegationKey.String, actionKey.String, artifactTarget.String, mutationMode.String) && resultArtifactCount > 0 && view.ReviewerState == "" {
+			view.ReviewerState = "received"
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return OrchestrationView{}, err
+	}
+	if !seen {
+		return OrchestrationView{}, sql.ErrNoRows
+	}
+	if view.ReviewerState == "" {
+		view.ReviewerState = "missing"
+	}
+	if view.VerificationState == "" {
+		view.VerificationState = "missing"
+	}
+	if view.ShippingGate == "" {
+		if view.TerminalReason == "orchestration_shipping_ready" {
+			view.ShippingGate = "ready"
+		} else {
+			view.ShippingGate = "blocked"
+		}
+	}
+	return view, nil
 }
 
 func ListWorkspaceMemoryViews(ctx context.Context, queryer Queryer, query WorkspaceMemoryQuery) ([]WorkspaceMemoryView, error) {
@@ -2243,6 +2365,43 @@ func parseSwarmContractMetadata(detailsJSON string) (int, string, bool) {
 		return 0, "", false
 	}
 	return requestedBudget, convergenceMode, true
+}
+
+func parseOrchestrationArtifacts(raw string) (int, string, string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, "", "", ""
+	}
+	var artifacts []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &artifacts); err != nil {
+		return 0, "", "", ""
+	}
+	var planVersion int
+	var reviewerState, verificationState, shippingGate string
+	for _, rawArtifact := range artifacts {
+		var artifact orchestrationArtifactEnvelope
+		if err := json.Unmarshal(rawArtifact, &artifact); err != nil {
+			continue
+		}
+		switch strings.TrimSpace(artifact.Type) {
+		case "orchestration_plan":
+			if artifact.Version > planVersion {
+				planVersion = artifact.Version
+			}
+		case "orchestration_shipping_gate":
+			reviewerState = strings.TrimSpace(artifact.ReviewerState)
+			verificationState = strings.TrimSpace(artifact.VerificationState)
+			shippingGate = strings.TrimSpace(artifact.ShippingGate)
+		}
+	}
+	return planVersion, reviewerState, verificationState, shippingGate
+}
+
+func isProjectionOrchestrationReviewerDelegation(delegationKey string, actionKey string, artifactTarget string, mutationMode string) bool {
+	return strings.TrimSpace(delegationKey) == "review" &&
+		strings.TrimSpace(actionKey) == "review" &&
+		strings.TrimSpace(artifactTarget) == "review" &&
+		strings.TrimSpace(mutationMode) == "read_only"
 }
 
 func nullableInt64Ptr(value sql.NullInt64) *int64 {

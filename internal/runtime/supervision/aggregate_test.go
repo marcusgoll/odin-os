@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -791,6 +792,228 @@ func TestAggregatePropagatesUnresolvedRisksIntoParentState(t *testing.T) {
 	}
 }
 
+func TestAggregateOrchestrationReviewGateBlocksWithoutVerificationEvidence(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openSupervisionStore(t)
+	defer store.Close()
+
+	_, parentTask, parentRun, _ := mustCreateOrchestrationAggregationParent(t, ctx, store)
+	service := Service{Store: store, Jobs: runtimejobs.Service{Store: store}}
+	plan := mustPlanOrchestrationReviewGate(t, ctx, service, parentTask.ID, parentRun.ID)
+
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[0], "Implementation complete", resultEnvelopeJSON(t, "completed", 0.82, []string{"branch:impl"}, nil, []string{"request review"}, nil))
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[1], "Review approves without evidence", resultEnvelopeJSON(t, "completed", 0.91, nil, nil, []string{"publish"}, nil))
+
+	result, err := service.AggregateSwarm(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("AggregateSwarm() error = %v", err)
+	}
+	if result.Status != "blocked" || result.TerminalReason != "orchestration_verification_missing" {
+		t.Fatalf("AggregateSwarm() status/reason = %s/%s, want blocked/orchestration_verification_missing", result.Status, result.TerminalReason)
+	}
+	if result.ReviewerState != "received" || result.VerificationState != "missing" || result.ShippingGateState != "blocked" {
+		t.Fatalf("shipping gate = %s/%s/%s, want received/missing/blocked", result.ReviewerState, result.VerificationState, result.ShippingGateState)
+	}
+}
+
+func TestAggregateOrchestrationReviewGateRequiresExactReviewerDelegation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openSupervisionStore(t)
+	defer store.Close()
+
+	_, parentTask, parentRun, _ := mustCreateOrchestrationAggregationParent(t, ctx, store)
+	service := Service{Store: store, Jobs: runtimejobs.Service{Store: store}}
+	plan, err := service.PlanSwarm(ctx, PlanSwarmParams{
+		ParentTaskID:    parentTask.ID,
+		ParentRunID:     &parentRun.ID,
+		Trigger:         TriggerBuildPlusReview,
+		ConvergenceMode: "review_gate",
+		RequestedBudget: 2,
+		DelegationPlans: []DelegationPlan{
+			{
+				DelegationKey:  "implementation-needs-review",
+				Role:           "review-helper",
+				ActionClass:    "mutation",
+				ActionKey:      "implement-reviewable-work",
+				MutationMode:   "isolated_worktree",
+				ArtifactTarget: "branch",
+				Objective:      "Implement feature",
+			},
+			{
+				DelegationKey:  "review",
+				Role:           "final-reviewer",
+				ActionClass:    "analysis",
+				ActionKey:      "review",
+				MutationMode:   "read_only",
+				ArtifactTarget: "review",
+				Objective:      "Review feature",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanSwarm(orchestration) error = %v", err)
+	}
+
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[0], "Implementation complete", resultEnvelopeJSON(t, "completed", 0.82, []string{"branch:impl", "verify:go test ./..."}, nil, []string{"request review"}, nil))
+
+	result, err := service.AggregateSwarm(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("AggregateSwarm() error = %v", err)
+	}
+	if result.Status != "blocked" || result.TerminalReason != "swarm_review_gate_pending_verifier" {
+		t.Fatalf("AggregateSwarm() status/reason = %s/%s, want blocked/swarm_review_gate_pending_verifier", result.Status, result.TerminalReason)
+	}
+	if result.ReviewerState != "missing" || result.ShippingGateState != "blocked" {
+		t.Fatalf("shipping gate = %s/%s, want missing/blocked", result.ReviewerState, result.ShippingGateState)
+	}
+	if result.VerifierDelegationID != nil {
+		t.Fatalf("VerifierDelegationID = %v, want nil until exact reviewer reports", *result.VerifierDelegationID)
+	}
+	persisted, err := store.GetTask(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask(parent) error = %v", err)
+	}
+	if strings.Contains(persisted.ArtifactsJSON, "verifier_delegation_id") {
+		t.Fatalf("parent artifacts = %s, want no verifier_delegation_id from producer-like reviewer substring", persisted.ArtifactsJSON)
+	}
+}
+
+func TestAggregateOrchestrationReviewGateUsesExactReviewerWhenProducerNameContainsReview(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openSupervisionStore(t)
+	defer store.Close()
+
+	_, parentTask, parentRun, _ := mustCreateOrchestrationAggregationParent(t, ctx, store)
+	service := Service{Store: store, Jobs: runtimejobs.Service{Store: store}}
+	plan, err := service.PlanSwarm(ctx, PlanSwarmParams{
+		ParentTaskID:    parentTask.ID,
+		ParentRunID:     &parentRun.ID,
+		Trigger:         TriggerBuildPlusReview,
+		ConvergenceMode: "review_gate",
+		RequestedBudget: 2,
+		DelegationPlans: []DelegationPlan{
+			{
+				DelegationKey:  "implementation-needs-review",
+				Role:           "review-helper",
+				ActionClass:    "mutation",
+				ActionKey:      "implement-reviewable-work",
+				MutationMode:   "isolated_worktree",
+				ArtifactTarget: "branch",
+				Objective:      "Implement feature",
+			},
+			{
+				DelegationKey:  "review",
+				Role:           "final-reviewer",
+				ActionClass:    "analysis",
+				ActionKey:      "review",
+				MutationMode:   "read_only",
+				ArtifactTarget: "review",
+				Objective:      "Review feature",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanSwarm(orchestration) error = %v", err)
+	}
+
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[0], "Implementation complete", resultEnvelopeJSON(t, "completed", 0.82, []string{"branch:impl"}, nil, []string{"request review"}, nil))
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[1], "Review approved", resultEnvelopeJSON(t, "completed", 0.94, []string{"verify:go test ./..."}, nil, []string{"publish"}, nil))
+
+	result, err := service.AggregateSwarm(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("AggregateSwarm() error = %v", err)
+	}
+	if result.Status != "completed" || result.TerminalReason != "orchestration_shipping_ready" {
+		t.Fatalf("AggregateSwarm() status/reason = %s/%s, want completed/orchestration_shipping_ready", result.Status, result.TerminalReason)
+	}
+	if result.VerifierDelegationID == nil || *result.VerifierDelegationID != plan.Delegations[1].ID {
+		t.Fatalf("VerifierDelegationID = %v, want exact reviewer %d", result.VerifierDelegationID, plan.Delegations[1].ID)
+	}
+	persisted, err := store.GetTask(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask(parent) error = %v", err)
+	}
+	wantVerifier := `"verifier_delegation_id":` + json.Number(fmt.Sprint(plan.Delegations[1].ID)).String()
+	if !strings.Contains(persisted.ArtifactsJSON, wantVerifier) {
+		t.Fatalf("parent artifacts = %s, want %s", persisted.ArtifactsJSON, wantVerifier)
+	}
+}
+
+func TestAggregateOrchestrationReviewGateReportsShippingReadyWhenReviewerApproves(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openSupervisionStore(t)
+	defer store.Close()
+
+	_, parentTask, parentRun, _ := mustCreateOrchestrationAggregationParent(t, ctx, store)
+	service := Service{Store: store, Jobs: runtimejobs.Service{Store: store}}
+	plan := mustPlanOrchestrationReviewGate(t, ctx, service, parentTask.ID, parentRun.ID)
+
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[0], "Implementation complete", resultEnvelopeJSON(t, "completed", 0.82, []string{"branch:impl"}, nil, []string{"request review"}, nil))
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[1], "Review approved", resultEnvelopeJSON(t, "completed", 0.94, []string{"verify:go test ./..."}, nil, []string{"publish"}, nil))
+
+	result, err := service.AggregateSwarm(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("AggregateSwarm() error = %v", err)
+	}
+	if result.Status != "completed" || result.TerminalReason != "orchestration_shipping_ready" {
+		t.Fatalf("AggregateSwarm() status/reason = %s/%s, want completed/orchestration_shipping_ready", result.Status, result.TerminalReason)
+	}
+	if result.ReviewerState != "received" || result.VerificationState != "received" || result.ShippingGateState != "ready" {
+		t.Fatalf("shipping gate = %s/%s/%s, want received/received/ready", result.ReviewerState, result.VerificationState, result.ShippingGateState)
+	}
+	persisted, err := store.GetTask(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask(parent) error = %v", err)
+	}
+	if !strings.Contains(persisted.ArtifactsJSON, `"type":"orchestration_plan"`) || !strings.Contains(persisted.ArtifactsJSON, `"type":"orchestration_shipping_gate"`) {
+		t.Fatalf("parent artifacts = %s, want plan and shipping gate preserved", persisted.ArtifactsJSON)
+	}
+}
+
+func TestAggregateOrchestrationPreservesNonObjectArtifacts(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openSupervisionStore(t)
+	defer store.Close()
+
+	_, parentTask, parentRun, _ := mustCreateOrchestrationAggregationParent(t, ctx, store)
+	parentTask, err := store.UpdateTaskStatus(ctx, sqlite.UpdateTaskStatusParams{
+		TaskID:         parentTask.ID,
+		Status:         parentTask.Status,
+		Summary:        parentTask.Summary,
+		TerminalReason: parentTask.TerminalReason,
+		ArtifactsJSON:  `["legacy-ref",{"type":"orchestration_plan","version":1,"objective":"Ship feature","project_key":"swarm-project","acceptance_criteria":["done"],"child_slices":[{"id":"impl","title":"Implement","objective":"Implement","write_scopes":["internal"],"wave":1,"budget":{"max_attempts":1},"expected_output":"evidence"}],"verification_commands":["go test ./..."],"reviewer":{"role":"final-reviewer","criteria":["approved"]},"approval_state":"approved","created_at":"2026-05-18T00:00:00Z"}]`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTaskStatus(parent artifacts) error = %v", err)
+	}
+	service := Service{Store: store, Jobs: runtimejobs.Service{Store: store}}
+	plan := mustPlanOrchestrationReviewGate(t, ctx, service, parentTask.ID, parentRun.ID)
+
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[0], "Implementation complete", resultEnvelopeJSON(t, "completed", 0.82, []string{"branch:impl"}, nil, []string{"request review"}, nil))
+	mustCreateDelegationResultArtifact(t, ctx, store, plan.Delegations[1], "Review approved", resultEnvelopeJSON(t, "completed", 0.94, []string{"verify:go test ./..."}, nil, []string{"publish"}, nil))
+
+	if _, err := service.AggregateSwarm(ctx, parentTask.ID); err != nil {
+		t.Fatalf("AggregateSwarm() error = %v", err)
+	}
+	persisted, err := store.GetTask(ctx, parentTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask(parent) error = %v", err)
+	}
+	if !strings.Contains(persisted.ArtifactsJSON, `"legacy-ref"`) || !strings.Contains(persisted.ArtifactsJSON, `"type":"orchestration_plan"`) || !strings.Contains(persisted.ArtifactsJSON, `"type":"orchestration_shipping_gate"`) {
+		t.Fatalf("parent artifacts = %s, want legacy ref, plan, and shipping gate preserved", persisted.ArtifactsJSON)
+	}
+}
+
 func mustCreateDelegationResultArtifact(t *testing.T, ctx context.Context, store *sqlite.Store, delegation sqlite.Delegation, summary string, detailsJSON string) sqlite.DelegationArtifact {
 	t.Helper()
 
@@ -804,6 +1027,74 @@ func mustCreateDelegationResultArtifact(t *testing.T, ctx context.Context, store
 		t.Fatalf("CreateDelegationArtifact(%s) error = %v", delegation.DelegationKey, err)
 	}
 	return artifact
+}
+
+func mustCreateOrchestrationAggregationParent(t *testing.T, ctx context.Context, store *sqlite.Store) (sqlite.Project, sqlite.Task, sqlite.Run, sqlite.Companion) {
+	t.Helper()
+
+	project, _, _, companion := mustCreateSwarmParentContext(t, ctx, store, `{"allow":["repo_read","branch_proposal"]}`, `{"mode":"initiative"}`, `{"swarm":{"max_children":3}}`)
+	parentTask, err := store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:     project.ID,
+		Key:           "orchestration-plan-ship-feature",
+		Title:         "Ship feature",
+		ActionKey:     "orchestrate",
+		Status:        "running",
+		Scope:         "project",
+		RequestedBy:   "operator",
+		CompanionID:   &companion.ID,
+		WorkKind:      runtimejobs.OrchestrationPlanWorkKind,
+		ArtifactsJSON: `[{"type":"orchestration_plan","version":1,"objective":"Ship feature","project_key":"swarm-project","acceptance_criteria":["done"],"child_slices":[{"id":"impl","title":"Implement","objective":"Implement","write_scopes":["internal"],"wave":1,"budget":{"max_attempts":1},"expected_output":"evidence"}],"verification_commands":["go test ./..."],"reviewer":{"role":"final-reviewer","criteria":["approved"]},"approval_state":"approved","created_at":"2026-05-18T00:00:00Z"}]`,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask(orchestration parent) error = %v", err)
+	}
+	parentRun, err := store.StartRun(ctx, sqlite.StartRunParams{
+		TaskID:     parentTask.ID,
+		Executor:   "codex",
+		Attempt:    1,
+		Status:     "running",
+		TaskStatus: "running",
+	})
+	if err != nil {
+		t.Fatalf("StartRun(orchestration parent) error = %v", err)
+	}
+	return project, parentTask, parentRun, companion
+}
+
+func mustPlanOrchestrationReviewGate(t *testing.T, ctx context.Context, service Service, parentTaskID int64, parentRunID int64) SwarmPlan {
+	t.Helper()
+
+	plan, err := service.PlanSwarm(ctx, PlanSwarmParams{
+		ParentTaskID:    parentTaskID,
+		ParentRunID:     &parentRunID,
+		Trigger:         TriggerBuildPlusReview,
+		ConvergenceMode: "review_gate",
+		RequestedBudget: 2,
+		DelegationPlans: []DelegationPlan{
+			{
+				DelegationKey:  "implementation",
+				Role:           "executor",
+				ActionClass:    "mutation",
+				ActionKey:      "implement",
+				MutationMode:   "isolated_worktree",
+				ArtifactTarget: "branch",
+				Objective:      "Implement feature",
+			},
+			{
+				DelegationKey:  "review",
+				Role:           "final-reviewer",
+				ActionClass:    "analysis",
+				ActionKey:      "review",
+				MutationMode:   "read_only",
+				ArtifactTarget: "review",
+				Objective:      "Review feature",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanSwarm(orchestration) error = %v", err)
+	}
+	return plan
 }
 
 func resultEnvelopeJSON(t *testing.T, status string, confidence float64, evidenceRefs, unresolvedRisks, nextActions, memoryCandidates []string) string {

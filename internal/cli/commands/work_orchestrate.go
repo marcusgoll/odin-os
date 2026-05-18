@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"odin-os/internal/cli/scope"
 	"odin-os/internal/core/projects"
 	"odin-os/internal/runtime/jobs"
+	"odin-os/internal/runtime/projections"
 	"odin-os/internal/runtime/supervision"
 	"odin-os/internal/store/sqlite"
 )
@@ -29,16 +31,22 @@ type workOrchestratePlanView struct {
 }
 
 type workOrchestrateStatusView struct {
-	TaskKey         string `json:"task_key"`
-	TaskID          int64  `json:"task_id"`
-	ProjectKey      string `json:"project_key"`
-	Objective       string `json:"objective"`
-	Status          string `json:"status"`
-	PlanVersion     int    `json:"plan_version"`
-	ApprovalState   string `json:"approval_state"`
-	Blocked         bool   `json:"blocked"`
-	AdmissionReason string `json:"admission_reason"`
-	ChildRunCount   int    `json:"child_run_count"`
+	TaskKey             string `json:"task_key"`
+	TaskID              int64  `json:"task_id"`
+	ProjectKey          string `json:"project_key"`
+	Objective           string `json:"objective"`
+	Status              string `json:"status"`
+	PlanVersion         int    `json:"plan_version"`
+	ApprovalState       string `json:"approval_state"`
+	Blocked             bool   `json:"blocked"`
+	AdmissionReason     string `json:"admission_reason"`
+	ChildRunCount       int    `json:"child_run_count"`
+	ChildCount          int    `json:"child_count"`
+	CompletedChildCount int    `json:"completed_child_count"`
+	ReviewerState       string `json:"reviewer_state"`
+	VerificationState   string `json:"verification_state"`
+	ShippingGateState   string `json:"shipping_gate_state"`
+	TerminalReason      string `json:"terminal_reason"`
 }
 
 type workOrchestrateStartView struct {
@@ -47,6 +55,14 @@ type workOrchestrateStartView struct {
 	ChildDelegationCount int    `json:"child_delegation_count"`
 	ConvergenceMode      string `json:"convergence_mode"`
 	BlockedReason        string `json:"blocked_reason"`
+}
+
+type workOrchestrateReviewView struct {
+	ParentTaskKey      string `json:"parent_task_key"`
+	ReviewerDelegation int64  `json:"reviewer_delegation_id"`
+	ArtifactID         int64  `json:"artifact_id"`
+	ShippingGateState  string `json:"shipping_gate_state"`
+	TerminalReason     string `json:"terminal_reason"`
 }
 
 func runWorkOrchestrate(ctx context.Context, store *sqlite.Store, projectRegistry projects.Registry, args []string, stdout io.Writer, options ...WorkOptions) error {
@@ -63,10 +79,79 @@ func runWorkOrchestrate(ctx context.Context, store *sqlite.Store, projectRegistr
 	case "start":
 		return runWorkOrchestrateStart(ctx, store, projectRegistry, args[1:], stdout, options...)
 	case "review":
-		return fmt.Errorf("odin work orchestrate review is not implemented yet; reviewer execution is not available")
+		return runWorkOrchestrateReview(ctx, store, projectRegistry, args[1:], stdout, options...)
 	default:
 		return fmt.Errorf("unknown work orchestrate command: %s\n%s", args[0], workOrchestrateUsage)
 	}
+}
+
+func runWorkOrchestrateReview(ctx context.Context, store *sqlite.Store, projectRegistry projects.Registry, args []string, stdout io.Writer, options ...WorkOptions) error {
+	params, leftovers := parseWorkOrchestrateArgs(args)
+	jsonOutput := parseBoolFlag(params, "json")
+	if _, ok := params["help"]; ok {
+		_, err := fmt.Fprintln(stdout, "usage: odin work orchestrate review --task TASK [--summary SUMMARY] [--evidence REF] [--risk RISK] [--json]")
+		return err
+	}
+	if err := rejectLeftoverOrchestrateArgs(leftovers); err != nil {
+		return err
+	}
+	if err := rejectUnknownOrchestrateArgs(params, "task", "summary", "evidence", "risk", "json", "help"); err != nil {
+		return err
+	}
+	taskRef := strings.TrimSpace(params["task"])
+	if taskRef == "" {
+		return fmt.Errorf("task is required")
+	}
+	task, err := findWorkTask(ctx, store, taskRef)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("unknown orchestration plan task %q", taskRef)
+		}
+		return err
+	}
+	if task.WorkKind != jobs.OrchestrationPlanWorkKind {
+		return fmt.Errorf("task %q is not an orchestration plan", taskRef)
+	}
+	reviewer, err := orchestrationReviewerDelegation(ctx, store, task.ID)
+	if err != nil {
+		return err
+	}
+	summary := strings.TrimSpace(params["summary"])
+	if summary == "" {
+		summary = "Review recorded"
+	}
+	detailsJSON, err := orchestrationReviewDetailsJSON(params)
+	if err != nil {
+		return err
+	}
+	artifact, err := store.CreateDelegationArtifact(ctx, sqlite.CreateDelegationArtifactParams{
+		DelegationID: reviewer.ID,
+		ArtifactType: "result",
+		Summary:      summary,
+		DetailsJSON:  detailsJSON,
+	})
+	if err != nil {
+		return err
+	}
+	aggregation, err := (supervision.Service{
+		Store: store,
+		Jobs:  workJobService(store, projectRegistry, options...),
+	}).AggregateSwarm(ctx, task.ID)
+	if err != nil {
+		return err
+	}
+	view := workOrchestrateReviewView{
+		ParentTaskKey:      task.Key,
+		ReviewerDelegation: reviewer.ID,
+		ArtifactID:         artifact.ID,
+		ShippingGateState:  aggregation.ShippingGateState,
+		TerminalReason:     aggregation.TerminalReason,
+	}
+	if jsonOutput {
+		return WriteJSON(stdout, view)
+	}
+	_, err = fmt.Fprintf(stdout, "task=%s reviewer_delegation=%d artifact=%d shipping_gate=%s terminal_reason=%s\n", view.ParentTaskKey, view.ReviewerDelegation, view.ArtifactID, view.ShippingGateState, view.TerminalReason)
+	return err
 }
 
 func runWorkOrchestrateStart(ctx context.Context, store *sqlite.Store, projectRegistry projects.Registry, args []string, stdout io.Writer, options ...WorkOptions) error {
@@ -228,7 +313,7 @@ func runWorkOrchestrateStatus(ctx context.Context, store *sqlite.Store, projectR
 		return err
 	}
 
-	view := workOrchestrateStatusOutput(plan)
+	view := enrichWorkOrchestrateStatusView(ctx, store, workOrchestrateStatusOutput(plan))
 	if jsonOutput {
 		return WriteJSON(stdout, view)
 	}
@@ -261,17 +346,84 @@ func workOrchestratePlanOutput(plan jobs.OrchestrationPlan) workOrchestratePlanV
 func workOrchestrateStatusOutput(plan jobs.OrchestrationPlan) workOrchestrateStatusView {
 	blocked, reason := orchestrationPlanAdmission(plan.Artifact.ApprovalState)
 	return workOrchestrateStatusView{
-		TaskKey:         plan.Task.Key,
-		TaskID:          plan.Task.ID,
-		ProjectKey:      plan.Artifact.ProjectKey,
-		Objective:       plan.Artifact.Objective,
-		Status:          plan.Task.Status,
-		PlanVersion:     plan.Artifact.Version,
-		ApprovalState:   plan.Artifact.ApprovalState,
-		Blocked:         blocked,
-		AdmissionReason: reason,
-		ChildRunCount:   0,
+		TaskKey:           plan.Task.Key,
+		TaskID:            plan.Task.ID,
+		ProjectKey:        plan.Artifact.ProjectKey,
+		Objective:         plan.Artifact.Objective,
+		Status:            plan.Task.Status,
+		PlanVersion:       plan.Artifact.Version,
+		ApprovalState:     plan.Artifact.ApprovalState,
+		Blocked:           blocked,
+		AdmissionReason:   reason,
+		ChildRunCount:     0,
+		ReviewerState:     "missing",
+		VerificationState: "missing",
+		ShippingGateState: "blocked",
 	}
+}
+
+func enrichWorkOrchestrateStatusView(ctx context.Context, store *sqlite.Store, view workOrchestrateStatusView) workOrchestrateStatusView {
+	orchestrationView, err := projections.GetOrchestrationView(ctx, store.DB(), view.TaskKey)
+	if err != nil {
+		return view
+	}
+	view.ChildCount = orchestrationView.DelegationCount
+	view.CompletedChildCount = orchestrationView.CompletedDelegationCount
+	view.ReviewerState = orchestrationView.ReviewerState
+	view.VerificationState = orchestrationView.VerificationState
+	view.ShippingGateState = orchestrationView.ShippingGate
+	view.TerminalReason = orchestrationView.TerminalReason
+	return view
+}
+
+func orchestrationReviewerDelegation(ctx context.Context, store *sqlite.Store, parentTaskID int64) (sqlite.Delegation, error) {
+	delegations, err := store.ListDelegations(ctx, sqlite.ListDelegationsParams{ParentTaskID: &parentTaskID})
+	if err != nil {
+		return sqlite.Delegation{}, err
+	}
+	for _, delegation := range delegations {
+		if isOrchestrationReviewerDelegation(delegation) {
+			return delegation, nil
+		}
+	}
+	return sqlite.Delegation{}, fmt.Errorf("orchestration plan has no reviewer delegation")
+}
+
+func isOrchestrationReviewerDelegation(delegation sqlite.Delegation) bool {
+	return strings.TrimSpace(delegation.DelegationKey) == "review" &&
+		strings.TrimSpace(delegation.ActionKey) == "review" &&
+		strings.TrimSpace(delegation.ArtifactTarget) == "review" &&
+		strings.TrimSpace(delegation.MutationMode) == "read_only"
+}
+
+func orchestrationReviewDetailsJSON(params map[string]string) (string, error) {
+	evidence := splitOrchestrationList(params["evidence"])
+	risks := splitOrchestrationList(params["risk"])
+	status := "completed"
+	encoded, err := json.Marshal(map[string]any{
+		"status":                     status,
+		"confidence":                 0.9,
+		"evidence_refs":              evidence,
+		"unresolved_risks":           risks,
+		"proposed_next_actions":      []string{"publish when shipping gate is ready"},
+		"proposed_memory_candidates": []string{},
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func splitOrchestrationList(value string) []string {
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			result = append(result, part)
+		}
+	}
+	return result
 }
 
 func orchestrationPlanAdmission(approvalState string) (bool, string) {
