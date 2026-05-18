@@ -134,6 +134,56 @@ func TestRunWorkOrchestrateStartMaterializesDelegations(t *testing.T) {
 	}
 }
 
+func TestRunWorkOrchestrateStartReusesExistingMaterialization(t *testing.T) {
+	ctx := context.Background()
+	store := openWorkCommandStore(t)
+	defer store.Close()
+	projectRegistry := commandProjectRegistry(t)
+
+	plan := mustCreateApprovedWorkOrchestratePlan(t, ctx, store, projectRegistry, "Ship feature", "orchestration-plan-ship-feature")
+
+	var firstOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", plan.Task.Key, "--json"}, &firstOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate start first) error = %v", err)
+	}
+	firstDelegations, err := store.ListDelegations(ctx, sqlite.ListDelegationsParams{ParentTaskID: &plan.Task.ID})
+	if err != nil {
+		t.Fatalf("ListDelegations(first) error = %v", err)
+	}
+	if len(firstDelegations) != 3 {
+		t.Fatalf("first delegation count = %d, want 3", len(firstDelegations))
+	}
+
+	var secondOutput strings.Builder
+	if err := RunWork(ctx, store, projectRegistry, registry.Snapshot{}, []string{"orchestrate", "start", "--from-plan", plan.Task.Key, "--json"}, &secondOutput); err != nil {
+		t.Fatalf("RunWork(orchestrate start second) error = %v", err)
+	}
+	secondDelegations, err := store.ListDelegations(ctx, sqlite.ListDelegationsParams{ParentTaskID: &plan.Task.ID})
+	if err != nil {
+		t.Fatalf("ListDelegations(second) error = %v", err)
+	}
+	if len(secondDelegations) != 3 {
+		t.Fatalf("second delegation count = %d, want idempotent reuse of 3", len(secondDelegations))
+	}
+
+	var payload struct {
+		ChildDelegationCount int    `json:"child_delegation_count"`
+		ConvergenceMode      string `json:"convergence_mode"`
+		BlockedReason        string `json:"blocked_reason"`
+	}
+	if err := json.Unmarshal([]byte(secondOutput.String()), &payload); err != nil {
+		t.Fatalf("decode output %q: %v", secondOutput.String(), err)
+	}
+	if payload.ChildDelegationCount != 3 || payload.ConvergenceMode != "review_gate" || payload.BlockedReason != "" {
+		t.Fatalf("second payload = %+v, want reused 3 review_gate unblocked", payload)
+	}
+	for i := range firstDelegations {
+		if firstDelegations[i].ID != secondDelegations[i].ID {
+			t.Fatalf("delegation IDs changed at index %d: first=%d second=%d", i, firstDelegations[i].ID, secondDelegations[i].ID)
+		}
+	}
+}
+
 func TestRunWorkOrchestrateStartRejectsUnapprovedPlan(t *testing.T) {
 	ctx := context.Background()
 	store := openWorkCommandStore(t)

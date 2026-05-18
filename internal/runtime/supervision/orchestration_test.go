@@ -105,6 +105,77 @@ func TestMaterializeOrchestrationPlanCreatesChildDelegations(t *testing.T) {
 	}
 }
 
+func TestMaterializeOrchestrationPlanPropagatesChildExecutionIntent(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openSupervisionStore(t)
+	defer store.Close()
+
+	_, parentTask, _, _ := mustCreateSwarmParentContext(t, ctx, store, `{"allow":["repo_read","branch_proposal"]}`, `{"mode":"initiative"}`, `{"swarm":{"max_children":4}}`)
+	service := Service{Store: store, Jobs: jobs.Service{Store: store}}
+
+	_, err := service.MaterializeOrchestrationPlan(ctx, OrchestrationPlanMaterializationParams{
+		ParentTaskID: parentTask.ID,
+		Artifact: approvedOrchestrationPlanArtifactWithSlices(
+			jobs.OrchestrationChildSlice{
+				ID:             "governance-change",
+				Title:          "Update deployment policy",
+				Objective:      "Update deployment policy",
+				WriteScopes:    []string{"internal/policy"},
+				Wave:           1,
+				MutationMode:   "governance",
+				Budget:         jobs.OrchestrationChildBudget{MaxAttempts: 1},
+				ExpectedOutput: "Policy evidence",
+			},
+			jobs.OrchestrationChildSlice{
+				ID:             "destructive-change",
+				Title:          "Purge stale records",
+				Objective:      "Purge stale records",
+				WriteScopes:    []string{"internal/cleanup"},
+				Wave:           2,
+				MutationMode:   "destructive",
+				Budget:         jobs.OrchestrationChildBudget{MaxAttempts: 1},
+				ExpectedOutput: "Cleanup evidence",
+			},
+		),
+	})
+	if err != nil {
+		t.Fatalf("MaterializeOrchestrationPlan() error = %v", err)
+	}
+
+	delegations, err := store.ListDelegations(ctx, sqlite.ListDelegationsParams{ParentTaskID: &parentTask.ID})
+	if err != nil {
+		t.Fatalf("ListDelegations() error = %v", err)
+	}
+	intentByDelegationKey := make(map[string]string, len(delegations))
+	sourceByDelegationKey := make(map[string]string, len(delegations))
+	for _, delegation := range delegations {
+		if delegation.ChildTaskID == nil {
+			t.Fatalf("delegation %q ChildTaskID = nil, want materialized child task", delegation.DelegationKey)
+		}
+		childTask, err := store.GetTask(ctx, *delegation.ChildTaskID)
+		if err != nil {
+			t.Fatalf("GetTask(child %d) error = %v", *delegation.ChildTaskID, err)
+		}
+		intentByDelegationKey[delegation.DelegationKey] = childTask.ExecutionIntent
+		sourceByDelegationKey[delegation.DelegationKey] = childTask.ExecutionIntentSource
+	}
+
+	for delegationKey, wantIntent := range map[string]string{
+		"governance-change":  "governance",
+		"destructive-change": "destructive",
+		"review":             "read_only",
+	} {
+		if intentByDelegationKey[delegationKey] != wantIntent {
+			t.Fatalf("child task intent for %s = %q, want %q", delegationKey, intentByDelegationKey[delegationKey], wantIntent)
+		}
+		if sourceByDelegationKey[delegationKey] != "swarm_delegation" {
+			t.Fatalf("child task intent source for %s = %q, want swarm_delegation", delegationKey, sourceByDelegationKey[delegationKey])
+		}
+	}
+}
+
 func TestMaterializeOrchestrationPlanBlocksOverlappingSameWaveWriteScopes(t *testing.T) {
 	t.Parallel()
 

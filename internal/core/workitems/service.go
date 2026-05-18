@@ -125,16 +125,18 @@ func (service Service) QueueDelegatedChild(ctx context.Context, params QueueDele
 
 	key := delegatedChildTaskKey(params.ParentTask, params.Delegation)
 	return service.Queue(ctx, sqlite.CreateTaskParams{
-		ProjectID:    params.ParentTask.ProjectID,
-		Key:          key,
-		Title:        title,
-		ActionKey:    params.Delegation.ActionKey,
-		Scope:        params.ParentTask.Scope,
-		RequestedBy:  "supervisor",
-		WorkspaceID:  params.ParentTask.WorkspaceID,
-		InitiativeID: params.ParentTask.InitiativeID,
-		CompanionID:  params.ParentTask.CompanionID,
-		WorkKind:     "swarm_child",
+		ProjectID:             params.ParentTask.ProjectID,
+		Key:                   key,
+		Title:                 title,
+		ActionKey:             params.Delegation.ActionKey,
+		Scope:                 params.ParentTask.Scope,
+		RequestedBy:           "supervisor",
+		WorkspaceID:           params.ParentTask.WorkspaceID,
+		InitiativeID:          params.ParentTask.InitiativeID,
+		CompanionID:           params.ParentTask.CompanionID,
+		WorkKind:              "swarm_child",
+		ExecutionIntent:       delegatedChildExecutionIntent(params.Delegation.MutationMode),
+		ExecutionIntentSource: "swarm_delegation",
 	})
 }
 
@@ -335,4 +337,17 @@ func delegatedChildTaskKey(parentTask sqlite.Task, delegation sqlite.Delegation)
 		return fmt.Sprintf("%s-%s-%d", parentKey, delegationKey, delegation.ID)
 	}
 	return parentKey + "-" + delegationKey
+}
+
+func delegatedChildExecutionIntent(mutationMode string) string {
+	switch strings.ToLower(strings.TrimSpace(mutationMode)) {
+	case "mutation", "mutating", "write", "isolated_worktree":
+		return "mutation"
+	case "governance":
+		return "governance"
+	case "destructive":
+		return "destructive"
+	default:
+		return "read_only"
+	}
 }
