@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"odin-os/internal/runtime/jobs"
@@ -259,6 +260,69 @@ func TestMaterializeOrchestrationPlanRequiresApprovedPlan(t *testing.T) {
 	}
 	if len(delegations) != 0 {
 		t.Fatalf("delegations len = %d, want no materialization for unapproved plan", len(delegations))
+	}
+}
+
+func TestMaterializeOrchestrationPlanConcurrentDoubleSubmitReusesSingleMaterialization(t *testing.T) {
+	ctx := context.Background()
+	store := openSupervisionStore(t)
+	defer store.Close()
+
+	_, parentTask, _, _ := mustCreateSwarmParentContext(t, ctx, store, `{"allow":["repo_read","branch_proposal"]}`, `{"mode":"initiative"}`, `{"swarm":{"max_children":4}}`)
+	service := Service{Store: store, Jobs: jobs.Service{Store: store}}
+	artifact := approvedOrchestrationPlanArtifactWithSlices(
+		independentOrchestrationChildSlice("api", "internal/api"),
+		independentOrchestrationChildSlice("ui", "internal/ui"),
+	)
+
+	const workers = 8
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			result, err := service.MaterializeOrchestrationPlan(ctx, OrchestrationPlanMaterializationParams{
+				ParentTaskID: parentTask.ID,
+				Artifact:     artifact,
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if result.ChildDelegationCount != 3 {
+				errs <- errors.New("unexpected child delegation count")
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent MaterializeOrchestrationPlan error = %v", err)
+		}
+	}
+
+	delegations, err := store.ListDelegations(ctx, sqlite.ListDelegationsParams{ParentTaskID: &parentTask.ID})
+	if err != nil {
+		t.Fatalf("ListDelegations() error = %v", err)
+	}
+	if len(delegations) != 3 {
+		t.Fatalf("delegations len = %d, want exactly 3 after concurrent double submit", len(delegations))
+	}
+
+	childTaskIDs := make(map[int64]struct{}, len(delegations))
+	for _, delegation := range delegations {
+		if delegation.ChildTaskID == nil {
+			t.Fatalf("delegation %q ChildTaskID = nil, want materialized child task", delegation.DelegationKey)
+		}
+		childTaskIDs[*delegation.ChildTaskID] = struct{}{}
+	}
+	if len(childTaskIDs) != 3 {
+		t.Fatalf("child task ids len = %d, want 3 unique child tasks", len(childTaskIDs))
 	}
 }
 

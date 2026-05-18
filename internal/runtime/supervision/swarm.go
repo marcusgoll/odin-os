@@ -88,86 +88,9 @@ type planningPolicy struct {
 }
 
 func (service Service) PlanSwarm(ctx context.Context, params PlanSwarmParams) (SwarmPlan, error) {
-	if service.Store == nil {
-		return SwarmPlan{}, fmt.Errorf("supervision store is required")
-	}
-	if params.ParentTaskID <= 0 {
-		return SwarmPlan{}, fmt.Errorf("parent task is required")
-	}
-
-	parentTask, err := service.Store.GetTask(ctx, params.ParentTaskID)
+	parentTask, parentRunID, maxChildren, _, createParams, err := service.prepareDelegationBatch(ctx, params)
 	if err != nil {
 		return SwarmPlan{}, err
-	}
-	if err := service.ensureNotDelegatedChild(ctx, parentTask.ID); err != nil {
-		return SwarmPlan{}, err
-	}
-	if !isSupportedConvergenceMode(params.ConvergenceMode) {
-		return SwarmPlan{}, fmt.Errorf("unsupported convergence mode %q", params.ConvergenceMode)
-	}
-
-	parentRunID, err := service.resolveParentRunID(ctx, parentTask, params.ParentRunID)
-	if err != nil {
-		return SwarmPlan{}, err
-	}
-
-	companion, err := service.parentCompanion(ctx, parentTask.CompanionID)
-	if err != nil {
-		return SwarmPlan{}, err
-	}
-
-	maxChildren, err := resolveMaxChildren(companion.PlanningPolicyJSON, params.RequestedBudget, len(params.DelegationPlans))
-	if err != nil {
-		return SwarmPlan{}, err
-	}
-	selectedPlans := boundedDelegationPlans(params.DelegationPlans, maxChildren)
-	if err := validateDelegationPlans(selectedPlans); err != nil {
-		return SwarmPlan{}, err
-	}
-	if err := validateSwarmTrigger(params.Trigger, selectedPlans); err != nil {
-		return SwarmPlan{}, err
-	}
-
-	jobService := service.Jobs
-	if jobService.Store == nil {
-		jobService.Store = service.Store
-	}
-
-	createParams := make([]sqlite.CreateDelegationParams, 0, len(selectedPlans))
-	for _, plan := range selectedPlans {
-		admission, err := jobService.NarrowDelegationAdmission(runtimejobs.DelegationAdmissionInput{
-			ParentTask:            parentTask,
-			ParentRunID:           parentRunID,
-			Companion:             companion,
-			RequestedTools:        plan.RequestedTools,
-			RequestedMemoryScopes: plan.RequestedMemoryScopes,
-			PreferredExecutor:     plan.PreferredExecutor,
-		})
-		if err != nil {
-			return SwarmPlan{}, err
-		}
-
-		detailsJSON, err := marshalDelegationDetails(parentTask, parentRunID, params, maxChildren, plan, admission)
-		if err != nil {
-			return SwarmPlan{}, err
-		}
-
-		createParams = append(createParams, sqlite.CreateDelegationParams{
-			ParentTaskID:    parentTask.ID,
-			ParentRunID:     parentRunID,
-			ProjectID:       parentTask.ProjectID,
-			Scope:           parentTask.Scope,
-			DelegationKey:   strings.TrimSpace(plan.DelegationKey),
-			Role:            strings.TrimSpace(plan.Role),
-			ActionClass:     strings.TrimSpace(plan.ActionClass),
-			ActionKey:       strings.TrimSpace(plan.ActionKey),
-			MutationMode:    strings.TrimSpace(plan.MutationMode),
-			Status:          "queued",
-			ConvergenceMode: params.ConvergenceMode,
-			ArtifactTarget:  strings.TrimSpace(plan.ArtifactTarget),
-			Executor:        admission.Executor,
-			DetailsJSON:     detailsJSON,
-		})
 	}
 
 	delegations, err := service.Store.CreateDelegations(ctx, createParams)
@@ -188,6 +111,91 @@ func (service Service) PlanSwarm(ctx context.Context, params PlanSwarmParams) (S
 		return SwarmPlan{}, err
 	}
 	return materialized.Plan, nil
+}
+
+func (service Service) prepareDelegationBatch(ctx context.Context, params PlanSwarmParams) (sqlite.Task, *int64, int, []DelegationPlan, []sqlite.CreateDelegationParams, error) {
+	if service.Store == nil {
+		return sqlite.Task{}, nil, 0, nil, nil, fmt.Errorf("supervision store is required")
+	}
+	if params.ParentTaskID <= 0 {
+		return sqlite.Task{}, nil, 0, nil, nil, fmt.Errorf("parent task is required")
+	}
+
+	parentTask, err := service.Store.GetTask(ctx, params.ParentTaskID)
+	if err != nil {
+		return sqlite.Task{}, nil, 0, nil, nil, err
+	}
+	if err := service.ensureNotDelegatedChild(ctx, parentTask.ID); err != nil {
+		return sqlite.Task{}, nil, 0, nil, nil, err
+	}
+	if !isSupportedConvergenceMode(params.ConvergenceMode) {
+		return sqlite.Task{}, nil, 0, nil, nil, fmt.Errorf("unsupported convergence mode %q", params.ConvergenceMode)
+	}
+
+	parentRunID, err := service.resolveParentRunID(ctx, parentTask, params.ParentRunID)
+	if err != nil {
+		return sqlite.Task{}, nil, 0, nil, nil, err
+	}
+
+	companion, err := service.parentCompanion(ctx, parentTask.CompanionID)
+	if err != nil {
+		return sqlite.Task{}, nil, 0, nil, nil, err
+	}
+
+	maxChildren, err := resolveMaxChildren(companion.PlanningPolicyJSON, params.RequestedBudget, len(params.DelegationPlans))
+	if err != nil {
+		return sqlite.Task{}, nil, 0, nil, nil, err
+	}
+	selectedPlans := boundedDelegationPlans(params.DelegationPlans, maxChildren)
+	if err := validateDelegationPlans(selectedPlans); err != nil {
+		return sqlite.Task{}, nil, 0, nil, nil, err
+	}
+	if err := validateSwarmTrigger(params.Trigger, selectedPlans); err != nil {
+		return sqlite.Task{}, nil, 0, nil, nil, err
+	}
+
+	jobService := service.Jobs
+	if jobService.Store == nil {
+		jobService.Store = service.Store
+	}
+
+	createParams := make([]sqlite.CreateDelegationParams, 0, len(selectedPlans))
+	for _, plan := range selectedPlans {
+		admission, err := jobService.NarrowDelegationAdmission(runtimejobs.DelegationAdmissionInput{
+			ParentTask:            parentTask,
+			ParentRunID:           parentRunID,
+			Companion:             companion,
+			RequestedTools:        plan.RequestedTools,
+			RequestedMemoryScopes: plan.RequestedMemoryScopes,
+			PreferredExecutor:     plan.PreferredExecutor,
+		})
+		if err != nil {
+			return sqlite.Task{}, nil, 0, nil, nil, err
+		}
+
+		detailsJSON, err := marshalDelegationDetails(parentTask, parentRunID, params, maxChildren, plan, admission)
+		if err != nil {
+			return sqlite.Task{}, nil, 0, nil, nil, err
+		}
+
+		createParams = append(createParams, sqlite.CreateDelegationParams{
+			ParentTaskID:    parentTask.ID,
+			ParentRunID:     parentRunID,
+			ProjectID:       parentTask.ProjectID,
+			Scope:           parentTask.Scope,
+			DelegationKey:   strings.TrimSpace(plan.DelegationKey),
+			Role:            strings.TrimSpace(plan.Role),
+			ActionClass:     strings.TrimSpace(plan.ActionClass),
+			ActionKey:       strings.TrimSpace(plan.ActionKey),
+			MutationMode:    strings.TrimSpace(plan.MutationMode),
+			Status:          "queued",
+			ConvergenceMode: params.ConvergenceMode,
+			ArtifactTarget:  strings.TrimSpace(plan.ArtifactTarget),
+			Executor:        admission.Executor,
+			DetailsJSON:     detailsJSON,
+		})
+	}
+	return parentTask, parentRunID, maxChildren, selectedPlans, createParams, nil
 }
 
 func (service Service) MaterializeOrchestrationPlan(ctx context.Context, params OrchestrationPlanMaterializationParams) (MaterializedOrchestrationPlan, error) {
@@ -212,20 +220,7 @@ func (service Service) MaterializeOrchestrationPlan(ctx context.Context, params 
 
 	delegationPlans := orchestrationDelegationPlans(params.Artifact)
 	convergenceMode := orchestrationConvergenceMode(params.Artifact)
-	parentTask, err := service.Store.GetTask(ctx, params.ParentTaskID)
-	if err != nil {
-		return MaterializedOrchestrationPlan{}, err
-	}
-	if materialized, reused, err := service.reuseMaterializedOrchestrationPlan(ctx, parentTask, params.ParentRunID, delegationPlans, convergenceMode); reused || err != nil {
-		if err != nil {
-			return MaterializedOrchestrationPlan{
-				ConvergenceMode: convergenceMode,
-				BlockedReason:   orchestrationBlockedReason(err),
-			}, err
-		}
-		return materialized, nil
-	}
-	swarmPlan, err := service.PlanSwarm(ctx, PlanSwarmParams{
+	parentTask, parentRunID, maxChildren, _, createParams, err := service.prepareDelegationBatch(ctx, PlanSwarmParams{
 		ParentTaskID:    params.ParentTaskID,
 		ParentRunID:     params.ParentRunID,
 		Trigger:         TriggerBuildPlusReview,
@@ -239,41 +234,35 @@ func (service Service) MaterializeOrchestrationPlan(ctx context.Context, params 
 			BlockedReason:   orchestrationBlockedReason(err),
 		}, err
 	}
-	return MaterializedOrchestrationPlan{
-		SwarmPlan:            swarmPlan,
-		ChildDelegationCount: len(swarmPlan.Delegations),
-		ConvergenceMode:      convergenceMode,
-		BlockedReason:        "",
-	}, nil
-}
-
-func (service Service) reuseMaterializedOrchestrationPlan(ctx context.Context, parentTask sqlite.Task, parentRunID *int64, delegationPlans []DelegationPlan, convergenceMode string) (MaterializedOrchestrationPlan, bool, error) {
-	existingDelegations, err := service.Store.ListDelegations(ctx, sqlite.ListDelegationsParams{ParentTaskID: &parentTask.ID})
+	delegations, _, err := service.Store.MaterializeDelegationBatch(ctx, sqlite.MaterializeDelegationBatchParams{
+		ParentTaskID: parentTask.ID,
+		Delegations:  createParams,
+	})
 	if err != nil {
-		return MaterializedOrchestrationPlan{}, false, err
-	}
-	if len(existingDelegations) == 0 {
-		return MaterializedOrchestrationPlan{}, false, nil
-	}
-	if !orchestrationDelegationsMatchPlan(existingDelegations, delegationPlans, convergenceMode) {
-		return MaterializedOrchestrationPlan{}, false, fmt.Errorf("existing orchestration materialization does not match approved plan")
+		return MaterializedOrchestrationPlan{
+			ConvergenceMode: convergenceMode,
+			BlockedReason:   orchestrationBlockedReason(err),
+		}, err
 	}
 	materialized, err := service.MaterializeSwarm(ctx, SwarmPlan{
 		ParentTask:  parentTask,
 		ParentRunID: parentRunID,
 		Trigger:     TriggerBuildPlusReview,
-		MaxChildren: len(delegationPlans),
-		Delegations: existingDelegations,
+		MaxChildren: maxChildren,
+		Delegations: delegations,
 	})
 	if err != nil {
-		return MaterializedOrchestrationPlan{}, true, err
+		return MaterializedOrchestrationPlan{
+			ConvergenceMode: convergenceMode,
+			BlockedReason:   orchestrationBlockedReason(err),
+		}, err
 	}
 	return MaterializedOrchestrationPlan{
 		SwarmPlan:            materialized.Plan,
 		ChildDelegationCount: len(materialized.Delegations),
 		ConvergenceMode:      convergenceMode,
 		BlockedReason:        "",
-	}, true, nil
+	}, nil
 }
 
 func (service Service) MaterializeSwarm(ctx context.Context, plan SwarmPlan) (MaterializedSwarm, error) {
@@ -455,6 +444,11 @@ func validateDelegationPlans(plans []DelegationPlan) error {
 }
 
 func (service Service) materializeDelegationTask(ctx context.Context, workItemService workitems.Service, parentTask sqlite.Task, delegation sqlite.Delegation) (sqlite.Task, sqlite.Delegation, error) {
+	currentDelegation, err := service.Store.GetDelegation(ctx, delegation.ID)
+	if err != nil {
+		return sqlite.Task{}, sqlite.Delegation{}, err
+	}
+	delegation = currentDelegation
 	if delegation.ChildTaskID != nil {
 		task, err := service.Store.GetTask(ctx, *delegation.ChildTaskID)
 		if err != nil {
@@ -469,7 +463,11 @@ func (service Service) materializeDelegationTask(ctx context.Context, workItemSe
 		Objective:  delegationObjective(delegation.DetailsJSON),
 	})
 	if err != nil {
-		return sqlite.Task{}, sqlite.Delegation{}, err
+		task, delegation, reuseErr := service.reuseConcurrentDelegationChildTask(ctx, parentTask, delegation, err)
+		if reuseErr != nil {
+			return sqlite.Task{}, sqlite.Delegation{}, reuseErr
+		}
+		return task, delegation, nil
 	}
 
 	updatedDelegation, err := service.Store.AttachDelegationChildTask(ctx, sqlite.AttachDelegationChildTaskParams{
@@ -480,6 +478,40 @@ func (service Service) materializeDelegationTask(ctx context.Context, workItemSe
 		return sqlite.Task{}, sqlite.Delegation{}, err
 	}
 	return task, updatedDelegation, nil
+}
+
+func (service Service) reuseConcurrentDelegationChildTask(ctx context.Context, parentTask sqlite.Task, delegation sqlite.Delegation, createErr error) (sqlite.Task, sqlite.Delegation, error) {
+	if !strings.Contains(createErr.Error(), "UNIQUE constraint failed: tasks.project_id, tasks.key") {
+		return sqlite.Task{}, sqlite.Delegation{}, createErr
+	}
+	taskKey := materializedDelegationChildTaskKey(parentTask, delegation)
+	task, err := service.Store.GetTaskByProjectAndKey(ctx, parentTask.ProjectID, taskKey)
+	if err != nil {
+		return sqlite.Task{}, sqlite.Delegation{}, createErr
+	}
+	updatedDelegation, err := service.Store.AttachDelegationChildTask(ctx, sqlite.AttachDelegationChildTaskParams{
+		DelegationID: delegation.ID,
+		ChildTaskID:  task.ID,
+	})
+	if err != nil {
+		return sqlite.Task{}, sqlite.Delegation{}, err
+	}
+	return task, updatedDelegation, nil
+}
+
+func materializedDelegationChildTaskKey(parentTask sqlite.Task, delegation sqlite.Delegation) string {
+	parentKey := strings.TrimSpace(parentTask.Key)
+	if parentKey == "" {
+		parentKey = fmt.Sprintf("task-%d", parentTask.ID)
+	}
+	delegationKey := strings.TrimSpace(delegation.DelegationKey)
+	if delegationKey == "" {
+		delegationKey = fmt.Sprintf("delegation-%d", delegation.ID)
+	}
+	if delegation.ID > 0 {
+		return fmt.Sprintf("%s-%s-%d", parentKey, delegationKey, delegation.ID)
+	}
+	return parentKey + "-" + delegationKey
 }
 
 func marshalDelegationDetails(parentTask sqlite.Task, parentRunID *int64, params PlanSwarmParams, maxChildren int, plan DelegationPlan, admission runtimejobs.DelegationAdmissionProfile) (string, error) {
@@ -626,38 +658,14 @@ func orchestrationConvergenceMode(artifact runtimejobs.OrchestrationPlanArtifact
 	return "merge"
 }
 
-func orchestrationDelegationsMatchPlan(delegations []sqlite.Delegation, plans []DelegationPlan, convergenceMode string) bool {
-	if len(delegations) != len(plans) {
-		return false
-	}
-	expected := make(map[string]DelegationPlan, len(plans))
-	for _, plan := range plans {
-		expected[strings.TrimSpace(plan.DelegationKey)] = plan
-	}
-	for _, delegation := range delegations {
-		plan, ok := expected[strings.TrimSpace(delegation.DelegationKey)]
-		if !ok {
-			return false
-		}
-		if strings.TrimSpace(delegation.ConvergenceMode) != strings.TrimSpace(convergenceMode) {
-			return false
-		}
-		if strings.TrimSpace(delegation.MutationMode) != strings.TrimSpace(plan.MutationMode) ||
-			strings.TrimSpace(delegation.ActionClass) != strings.TrimSpace(plan.ActionClass) ||
-			strings.TrimSpace(delegation.ActionKey) != strings.TrimSpace(plan.ActionKey) ||
-			strings.TrimSpace(delegation.Role) != strings.TrimSpace(plan.Role) {
-			return false
-		}
-	}
-	return true
-}
-
 func orchestrationBlockedReason(err error) string {
 	switch {
 	case errors.Is(err, ErrOrchestrationPlanApprovalRequired):
 		return "approval_required"
 	case errors.Is(err, ErrSwarmRecursiveDelegation):
 		return "recursive_delegation_denied"
+	case errors.Is(err, sqlite.ErrDelegationMaterializationConflict):
+		return "materialization_conflict"
 	case err != nil:
 		return "materialization_failed"
 	default:

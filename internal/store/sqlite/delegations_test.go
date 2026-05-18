@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync"
 	"testing"
 )
 
@@ -381,5 +383,145 @@ func TestCreateDelegationsIsAtomic(t *testing.T) {
 	}
 	if len(delegations) != 0 {
 		t.Fatalf("ListDelegations() len = %d, want 0 after failed batch", len(delegations))
+	}
+}
+
+func TestCreateDelegationsMaterializeBatchReusesExistingBatch(t *testing.T) {
+	ctx := context.Background()
+	store := openMigratedTestStore(t, "delegation-materialize-reuse.db")
+	defer store.Close()
+
+	project, parentTask, parentRun := seedContextPacketTask(t, ctx, store)
+	parentRunID := parentRun.ID
+	params := []CreateDelegationParams{
+		materializedDelegationParam(project, parentTask, &parentRunID, "api", "internal/api"),
+		materializedDelegationParam(project, parentTask, &parentRunID, "review", "review"),
+	}
+
+	first, reused, err := store.MaterializeDelegationBatch(ctx, MaterializeDelegationBatchParams{
+		ParentTaskID: parentTask.ID,
+		Delegations:  params,
+	})
+	if err != nil {
+		t.Fatalf("MaterializeDelegationBatch(first) error = %v", err)
+	}
+	if reused {
+		t.Fatal("MaterializeDelegationBatch(first) reused = true, want false")
+	}
+
+	second, reused, err := store.MaterializeDelegationBatch(ctx, MaterializeDelegationBatchParams{
+		ParentTaskID: parentTask.ID,
+		Delegations:  params,
+	})
+	if err != nil {
+		t.Fatalf("MaterializeDelegationBatch(second) error = %v", err)
+	}
+	if !reused {
+		t.Fatal("MaterializeDelegationBatch(second) reused = false, want true")
+	}
+	if len(first) != len(second) {
+		t.Fatalf("reused len = %d, want %d", len(second), len(first))
+	}
+	for i := range first {
+		if first[i].ID != second[i].ID {
+			t.Fatalf("delegation ID changed at %d: first=%d second=%d", i, first[i].ID, second[i].ID)
+		}
+	}
+}
+
+func TestCreateDelegationsMaterializeBatchRejectsConflictingExistingBatch(t *testing.T) {
+	ctx := context.Background()
+	store := openMigratedTestStore(t, "delegation-materialize-conflict.db")
+	defer store.Close()
+
+	project, parentTask, parentRun := seedContextPacketTask(t, ctx, store)
+	parentRunID := parentRun.ID
+	params := []CreateDelegationParams{
+		materializedDelegationParam(project, parentTask, &parentRunID, "api", "internal/api"),
+		materializedDelegationParam(project, parentTask, &parentRunID, "review", "review"),
+	}
+	if _, _, err := store.MaterializeDelegationBatch(ctx, MaterializeDelegationBatchParams{ParentTaskID: parentTask.ID, Delegations: params}); err != nil {
+		t.Fatalf("MaterializeDelegationBatch(seed) error = %v", err)
+	}
+
+	conflicting := append([]CreateDelegationParams(nil), params...)
+	conflicting[0].ArtifactTarget = "internal/api/v2"
+	_, _, err := store.MaterializeDelegationBatch(ctx, MaterializeDelegationBatchParams{
+		ParentTaskID: parentTask.ID,
+		Delegations:  conflicting,
+	})
+	if !errors.Is(err, ErrDelegationMaterializationConflict) {
+		t.Fatalf("MaterializeDelegationBatch(conflict) error = %v, want %v", err, ErrDelegationMaterializationConflict)
+	}
+}
+
+func TestCreateDelegationsMaterializeBatchConcurrentDoubleSubmitReusesSingleBatch(t *testing.T) {
+	ctx := context.Background()
+	store := openMigratedTestStore(t, "delegation-materialize-concurrent.db")
+	defer store.Close()
+
+	project, parentTask, parentRun := seedContextPacketTask(t, ctx, store)
+	parentRunID := parentRun.ID
+	params := []CreateDelegationParams{
+		materializedDelegationParam(project, parentTask, &parentRunID, "api", "internal/api"),
+		materializedDelegationParam(project, parentTask, &parentRunID, "review", "review"),
+	}
+
+	const workers = 8
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			delegations, _, err := store.MaterializeDelegationBatch(ctx, MaterializeDelegationBatchParams{
+				ParentTaskID: parentTask.ID,
+				Delegations:  params,
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(delegations) != len(params) {
+				errs <- errors.New("unexpected delegation count")
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent MaterializeDelegationBatch error = %v", err)
+		}
+	}
+
+	delegations, err := store.ListDelegations(ctx, ListDelegationsParams{ParentTaskID: &parentTask.ID})
+	if err != nil {
+		t.Fatalf("ListDelegations() error = %v", err)
+	}
+	if len(delegations) != len(params) {
+		t.Fatalf("delegations len = %d, want %d after concurrent double submit", len(delegations), len(params))
+	}
+}
+
+func materializedDelegationParam(project Project, parentTask Task, parentRunID *int64, key string, target string) CreateDelegationParams {
+	return CreateDelegationParams{
+		ParentTaskID:    parentTask.ID,
+		ParentRunID:     parentRunID,
+		ProjectID:       project.ID,
+		Scope:           parentTask.Scope,
+		DelegationKey:   key,
+		Role:            "executor",
+		ActionClass:     "mutation",
+		ActionKey:       "implement",
+		MutationMode:    "isolated_worktree",
+		Status:          "queued",
+		ConvergenceMode: "review_gate",
+		ArtifactTarget:  target,
+		Executor:        "codex",
+		DetailsJSON:     `{"objective":"materialize ` + key + `"}`,
 	}
 }
