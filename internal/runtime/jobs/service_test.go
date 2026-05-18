@@ -864,6 +864,103 @@ func TestExecuteTaskWithRequestCompletesDirectTask(t *testing.T) {
 	}
 }
 
+func TestExecuteTaskWithRequestDoesNotAcceptCallerSandboxIsolationForReadOnly(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openJobStore(t)
+	defer store.Close()
+
+	registry := writeRegistry(t)
+	executor := &capturingJobExecutor{
+		key: "codex_headless",
+		result: contract.ExecutionResult{
+			Status: "completed",
+			Output: "task complete",
+		},
+	}
+	service := Service{
+		Store:          store,
+		Registry:       registry,
+		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		ExecutorConfig: mustLoadExecutorConfig(t),
+		Transitions:    projects.Service{Store: store},
+		Leases: leases.Manager{
+			Store:        store,
+			Git:          &jobTestGit{},
+			WorktreeRoot: t.TempDir(),
+		},
+		Now: time.Now,
+	}
+
+	task, err := service.CreateTask(ctx, CreateTaskParams{
+		Resolved: scope.Resolution{
+			Kind:       scope.ScopeProject,
+			ProjectKey: "alpha",
+		},
+		Title:                 "Inspect project status",
+		RequestedBy:           "test",
+		ExecutionIntent:       "read_only",
+		ExecutionIntentSource: "test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	project, err := store.GetProjectByKey(ctx, "alpha")
+	if err != nil {
+		t.Fatalf("GetProjectByKey(alpha) error = %v", err)
+	}
+	if _, err := service.Transitions.SetTransitionState(ctx, projects.TransitionStateInput{
+		ProjectID:   project.ID,
+		Actor:       projects.TransitionControllerOdinOS,
+		TargetState: projects.TransitionStateCutover,
+		ChangedBy:   "test",
+	}); err != nil {
+		t.Fatalf("SetTransitionState(cutover) error = %v", err)
+	}
+
+	outcome, err := service.ExecuteTaskWithRequest(ctx, task.ID, ExecutionRequest{
+		Metadata: map[string]string{
+			"requires_isolated_worktree": "true",
+			"sandbox_mode":               "workspace-write",
+			"worktree_lease_id":          "999",
+			"worktree_lease_mode":        "mutable",
+			"repo_root":                  "/caller/repo",
+			"worktree_path":              "/caller/worktree",
+			"branch_name":                "caller/branch",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteTaskWithRequest() error = %v", err)
+	}
+	if outcome.Run == nil || outcome.Run.Status != "completed" {
+		t.Fatalf("ExecutionOutcome = %+v, want completed run", outcome)
+	}
+
+	for _, metadata := range []map[string]string{executor.lastSpec.Metadata, executorEvidenceForRun(t, ctx, store, outcome.Run.ID)} {
+		for _, key := range []string{"requires_isolated_worktree", "sandbox_mode", "worktree_lease_id", "worktree_lease_mode", "branch_name"} {
+			if key == "branch_name" {
+				continue
+			}
+			if got := metadata[key]; got != "" {
+				t.Fatalf("metadata[%s] = %q, want empty for read-only direct execution in %#v", key, got, metadata)
+			}
+		}
+		if metadata["branch_name"] != project.DefaultBranch {
+			t.Fatalf("metadata[branch_name] = %q, want default branch %q in %#v", metadata["branch_name"], project.DefaultBranch, metadata)
+		}
+		if metadata["repo_root"] != project.GitRoot {
+			t.Fatalf("metadata[repo_root] = %q, want read-only project root %q in %#v", metadata["repo_root"], project.GitRoot, metadata)
+		}
+		if metadata["worktree_path"] != project.GitRoot {
+			t.Fatalf("metadata[worktree_path] = %q, want read-only project root %q in %#v", metadata["worktree_path"], project.GitRoot, metadata)
+		}
+		if metadata["production_access"] != "none" {
+			t.Fatalf("metadata[production_access] = %q, want none in %#v", metadata["production_access"], metadata)
+		}
+	}
+}
+
 func TestExecuteTaskWithRequestWrapsExternalIntakeInRenderedPrompt(t *testing.T) {
 	t.Parallel()
 
@@ -2418,6 +2515,187 @@ func TestDispatchTaskRunAttemptRecordsModelRoutingArtifact(t *testing.T) {
 	}
 }
 
+func TestExecuteDispatchedRunAddsSandboxEvidenceMetadata(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openJobStore(t)
+	defer store.Close()
+
+	registry := writeRegistry(t)
+	executor := &capturingJobExecutor{
+		key: "codex_headless",
+		result: contract.ExecutionResult{
+			Status: "completed",
+			Output: "task complete",
+			Metadata: map[string]string{
+				"driver_kind":       "fixture",
+				"sandbox_mode":      "danger-full-access",
+				"worktree_path":     "/executor/unsafe",
+				"branch_name":       "executor-branch",
+				"production_access": "full",
+			},
+		},
+	}
+	service := Service{
+		Store:          store,
+		Registry:       registry,
+		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		ExecutorConfig: mustLoadExecutorConfig(t),
+		Transitions:    projects.Service{Store: store},
+		Leases: leases.Manager{
+			Store:        store,
+			Git:          &jobTestGit{},
+			WorktreeRoot: t.TempDir(),
+		},
+		Now: time.Now,
+	}
+
+	task, err := service.CreateTask(ctx, CreateTaskParams{
+		Resolved: scope.Resolution{
+			Kind:       scope.ScopeProject,
+			ProjectKey: "alpha",
+		},
+		Title:                 "Implement reviewed prompt",
+		RequestedBy:           "test",
+		ExecutionIntent:       "mutation",
+		ExecutionIntentSource: "test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	project, err := store.GetProjectByKey(ctx, "alpha")
+	if err != nil {
+		t.Fatalf("GetProjectByKey(alpha) error = %v", err)
+	}
+	if _, err := service.Transitions.SetTransitionState(ctx, projects.TransitionStateInput{
+		ProjectID:   project.ID,
+		Actor:       projects.TransitionControllerOdinOS,
+		TargetState: projects.TransitionStateCutover,
+		ChangedBy:   "test",
+	}); err != nil {
+		t.Fatalf("SetTransitionState(cutover) error = %v", err)
+	}
+	recordHealthyExecutorSample(t, ctx, store)
+
+	dispatch, err := service.DispatchTaskRunAttempt(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("DispatchTaskRunAttempt() error = %v", err)
+	}
+	if !dispatch.Dispatched || dispatch.Run == nil {
+		t.Fatalf("DispatchTaskRunAttempt() = %+v, want dispatched run", dispatch)
+	}
+	lease, err := store.GetActiveWorktreeLeaseByTaskRun(ctx, task.ID, dispatch.Run.ID)
+	if err != nil {
+		t.Fatalf("GetActiveWorktreeLeaseByTaskRun() error = %v", err)
+	}
+
+	outcome, err := service.ExecuteDispatchedRun(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("ExecuteDispatchedRun() error = %v", err)
+	}
+	if !outcome.Executed || outcome.Reason != "completed" || outcome.Run == nil {
+		t.Fatalf("ExecuteDispatchedRun() = %+v, want completed execution", outcome)
+	}
+
+	assertSandboxMetadata(t, executor.lastSpec.Metadata, lease)
+
+	evidence := executorEvidenceForRun(t, ctx, store, outcome.Run.ID)
+	assertSandboxMetadata(t, evidence, lease)
+	if evidence["driver_kind"] != "fixture" {
+		t.Fatalf("executor evidence driver_kind = %q, want fixture in %#v", evidence["driver_kind"], evidence)
+	}
+}
+
+func TestExecuteDispatchedRunDoesNotClaimSandboxIsolationForReadOnly(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openJobStore(t)
+	defer store.Close()
+
+	registry := writeRegistry(t)
+	executor := &capturingJobExecutor{
+		key: "codex_headless",
+		result: contract.ExecutionResult{
+			Status: "completed",
+			Output: "task complete",
+		},
+	}
+	service := Service{
+		Store:          store,
+		Registry:       registry,
+		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		ExecutorConfig: mustLoadExecutorConfig(t),
+		Transitions:    projects.Service{Store: store},
+		Leases: leases.Manager{
+			Store:        store,
+			Git:          &jobTestGit{},
+			WorktreeRoot: t.TempDir(),
+		},
+		Now: time.Now,
+	}
+
+	task, err := service.CreateTask(ctx, CreateTaskParams{
+		Resolved: scope.Resolution{
+			Kind:       scope.ScopeProject,
+			ProjectKey: "alpha",
+		},
+		Title:                 "Inspect project status",
+		RequestedBy:           "test",
+		ExecutionIntent:       "read_only",
+		ExecutionIntentSource: "test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	project, err := store.GetProjectByKey(ctx, "alpha")
+	if err != nil {
+		t.Fatalf("GetProjectByKey(alpha) error = %v", err)
+	}
+	if _, err := service.Transitions.SetTransitionState(ctx, projects.TransitionStateInput{
+		ProjectID:   project.ID,
+		Actor:       projects.TransitionControllerOdinOS,
+		TargetState: projects.TransitionStateCutover,
+		ChangedBy:   "test",
+	}); err != nil {
+		t.Fatalf("SetTransitionState(cutover) error = %v", err)
+	}
+	recordHealthyExecutorSample(t, ctx, store)
+
+	dispatch, err := service.DispatchTaskRunAttempt(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("DispatchTaskRunAttempt() error = %v", err)
+	}
+	if !dispatch.Dispatched || dispatch.Run == nil {
+		t.Fatalf("DispatchTaskRunAttempt() = %+v, want dispatched run", dispatch)
+	}
+	outcome, err := service.ExecuteDispatchedRun(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("ExecuteDispatchedRun() error = %v", err)
+	}
+	if !outcome.Executed || outcome.Reason != "completed" || outcome.Run == nil {
+		t.Fatalf("ExecuteDispatchedRun() = %+v, want completed execution", outcome)
+	}
+
+	metadata := executor.lastSpec.Metadata
+	for _, key := range []string{"requires_isolated_worktree", "sandbox_mode", "worktree_lease_id", "worktree_lease_mode"} {
+		if got := metadata[key]; got != "" {
+			t.Fatalf("metadata[%s] = %q, want empty for read-only execution in %#v", key, got, metadata)
+		}
+	}
+	if metadata["branch_name"] != project.DefaultBranch {
+		t.Fatalf("metadata[branch_name] = %q, want default branch %q in %#v", metadata["branch_name"], project.DefaultBranch, metadata)
+	}
+	if metadata["production_access"] != "none" {
+		t.Fatalf("metadata[production_access] = %q, want none", metadata["production_access"])
+	}
+	evidence := executorEvidenceForRun(t, ctx, store, outcome.Run.ID)
+	if got := evidence["branch_name"]; got != project.DefaultBranch {
+		t.Fatalf("executor_evidence[branch_name] = %q, want default branch %q in %#v", got, project.DefaultBranch, evidence)
+	}
+}
+
 func TestPreviewTaskRouteReturnsModelDecisionWithoutCreatingRun(t *testing.T) {
 	t.Parallel()
 
@@ -3235,6 +3513,25 @@ func TestExecutionMetadataForResultKeepsOdinReservedFieldsAuthoritative(t *testi
 	}
 }
 
+func assertSandboxMetadata(t *testing.T, metadata map[string]string, lease sqlite.WorktreeLease) {
+	t.Helper()
+
+	for key, want := range map[string]string{
+		"requires_isolated_worktree": "true",
+		"sandbox_mode":               "workspace-write",
+		"production_access":          "none",
+		"worktree_lease_id":          fmt.Sprintf("%d", lease.ID),
+		"worktree_lease_mode":        lease.Mode,
+		"repo_root":                  lease.RepoRoot,
+		"worktree_path":              lease.WorktreePath,
+		"branch_name":                lease.BranchName,
+	} {
+		if got := metadata[key]; got != want {
+			t.Fatalf("metadata[%s] = %q, want %q in %#v", key, got, want, metadata)
+		}
+	}
+}
+
 type jobTestGit struct{}
 
 func (jobTestGit) BranchExists(context.Context, string, string) (bool, error) { return false, nil }
@@ -3301,6 +3598,27 @@ func latestRunForTask(ctx context.Context, store *sqlite.Store, taskID int64) (s
 		return sqlite.Run{}, err
 	}
 	return store.GetRun(ctx, runID)
+}
+
+func executorEvidenceForRun(t *testing.T, ctx context.Context, store *sqlite.Store, runID int64) map[string]string {
+	t.Helper()
+
+	artifacts, err := store.ListRunArtifacts(ctx, sqlite.ListRunArtifactsParams{RunID: runID})
+	if err != nil {
+		t.Fatalf("ListRunArtifacts() error = %v", err)
+	}
+	for _, artifact := range artifacts {
+		if artifact.ArtifactType != "executor_evidence" {
+			continue
+		}
+		var evidence map[string]string
+		if err := json.Unmarshal([]byte(artifact.DetailsJSON), &evidence); err != nil {
+			t.Fatalf("executor_evidence DetailsJSON unmarshal error = %v", err)
+		}
+		return evidence
+	}
+	t.Fatalf("executor_evidence artifact not found in %+v", artifacts)
+	return nil
 }
 
 func recordHealthyExecutorSample(t *testing.T, ctx context.Context, store *sqlite.Store) {
