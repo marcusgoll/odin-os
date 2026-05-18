@@ -148,10 +148,18 @@ func InvokeBuiltinToolCapability(ctx context.Context, definitions map[string]cat
 
 	output, err := json.Marshal(map[string]any{
 		"tool_key":          result.CapabilityKey,
+		"status":            resultStatus(result.Status),
+		"curation_status":   descriptor.Curation.Status,
+		"quality_level":     descriptor.Curation.QualityLevel,
+		"risk_class":        descriptor.Curation.RiskClass,
 		"summary":           result.Summary,
 		"artifacts":         append([]string(nil), result.Artifacts...),
 		"key_facts":         cloneStringMap(result.KeyFacts),
 		"follow_on_options": append([]string(nil), result.FollowOnOptions...),
+		"evidence":          cloneEvidenceMap(result.Evidence),
+		"dry_run":           evidenceBool(result.Evidence, "dry_run"),
+		"policy_outcome":    evidenceString(result.Evidence, "policy_outcome"),
+		"blocked_reason":    evidenceString(result.Evidence, "blocked_reason"),
 		"raw_ref":           result.RawRef,
 		"raw_output":        result.RawOutput,
 	})
@@ -161,10 +169,18 @@ func InvokeBuiltinToolCapability(ctx context.Context, definitions map[string]cat
 
 	return InvokeResponse{
 		RunID:     result.RawRef,
-		Status:    "completed",
+		Status:    resultStatus(result.Status),
 		Output:    output,
 		Artifacts: toolArtifacts(result.Artifacts),
 	}, nil
+}
+
+func resultStatus(status string) string {
+	status = strings.TrimSpace(status)
+	if status == "" {
+		return "completed"
+	}
+	return status
 }
 
 func primaryScope(scopes []string) string {
@@ -210,6 +226,34 @@ func builtinToolInput(raw json.RawMessage) (map[string]string, error) {
 		}
 	}
 	return input, nil
+}
+
+func evidenceBool(values map[string]any, key string) bool {
+	value, ok := values[key]
+	if !ok {
+		return false
+	}
+	typed, ok := value.(bool)
+	return ok && typed
+}
+
+func cloneEvidenceMap(values map[string]any) map[string]any {
+	if values == nil {
+		return nil
+	}
+	cloned := make(map[string]any, len(values))
+	for key, value := range values {
+		cloned[key] = value
+	}
+	return cloned
+}
+
+func evidenceString(values map[string]any, key string) string {
+	value, ok := values[key]
+	if !ok || value == nil {
+		return ""
+	}
+	return fmt.Sprint(value)
 }
 
 func toolArtifacts(values []string) []Artifact {

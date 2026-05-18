@@ -1,6 +1,7 @@
 package capabilities
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -212,5 +213,36 @@ func TestInvokeBuiltinToolCapabilityBlocksApprovalRequiredTool(t *testing.T) {
 	}
 	if invoked {
 		t.Fatal("approval-required builtin tool invocation reached Invoke handler")
+	}
+}
+
+func TestInvokeCuratedBuiltinToolReturnsEvidenceEnvelope(t *testing.T) {
+	t.Parallel()
+
+	definitions := catalog.BuiltinDefinitions()
+	descriptor := BuiltinToolDescriptors(definitions)["code.edit"]
+
+	response, err := InvokeBuiltinToolCapability(context.Background(), definitions, InvokeRequest{
+		CapabilityID:      "code.edit",
+		CapabilityVersion: "1.0.0",
+		Input:             json.RawMessage(`{"project_key":"odin-core","objective":"edit code","dry_run":true}`),
+	}, descriptor)
+	if err != nil {
+		t.Fatalf("InvokeBuiltinToolCapability() error = %v", err)
+	}
+	if response.Status != "blocked" {
+		t.Fatalf("response.Status = %q, want blocked", response.Status)
+	}
+	if !bytes.Contains(response.Output, []byte(`"curation_status":"curated"`)) {
+		t.Fatalf("response.Output = %s, want curated curation status", string(response.Output))
+	}
+	if !bytes.Contains(response.Output, []byte(`"risk_class":"workspace_mutation"`)) {
+		t.Fatalf("response.Output = %s, want workspace_mutation risk class", string(response.Output))
+	}
+	if !bytes.Contains(response.Output, []byte(`"dry_run":true`)) {
+		t.Fatalf("response.Output = %s, want dry_run true", string(response.Output))
+	}
+	if !bytes.Contains(response.Output, []byte(`"blocked_reason"`)) {
+		t.Fatalf("response.Output = %s, want blocked_reason evidence", string(response.Output))
 	}
 }

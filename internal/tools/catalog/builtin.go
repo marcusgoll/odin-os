@@ -813,11 +813,17 @@ func curatedSoftwareWorkResult(key string, state string, input map[string]string
 
 	return StructuredResult{
 		CapabilityKey: key,
+		Status:        state,
 		Summary:       fmt.Sprintf("%s prepared %s evidence; no live mutation was performed.", key, state),
 		Artifacts:     artifacts,
 		KeyFacts:      keyFacts,
-		RawRef:        "builtin://" + key + "/result",
-		RawOutput:     strings.Join(artifacts, "\n"),
+		Evidence: map[string]any{
+			"dry_run":        keyFacts["dry_run"] == "true",
+			"policy_outcome": keyFacts["policy_outcome"],
+			"blocked_reason": keyFacts["blocked_reason"],
+		},
+		RawRef:    "builtin://" + key + "/result",
+		RawOutput: strings.Join(artifacts, "\n"),
 	}
 }
 

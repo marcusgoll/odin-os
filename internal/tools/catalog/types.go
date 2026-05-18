@@ -87,11 +87,13 @@ type Expansion struct {
 
 type StructuredResult struct {
 	CapabilityKey   string
+	Status          string
 	Summary         string
 	Artifacts       []string
 	KeyFacts        map[string]string
 	FollowOnOptions []string
 	MemoryRecords   []MemoryRecord
+	Evidence        map[string]any
 	RawRef          string
 	RawOutput       string
 }
