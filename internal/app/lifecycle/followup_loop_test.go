@@ -98,6 +98,61 @@ service:
 	}
 }
 
+func TestFollowUpCycleDoesNotRematerializeExistingOccurrence(t *testing.T) {
+	root := createRuntimeRoot(t)
+	writeRuntimeConfig(t, root, `
+version: 1
+runtime:
+  root: .
+service:
+  http_addr: 127.0.0.1:0
+  startup_recovery: false
+`)
+
+	now := time.Now().UTC()
+	store, _, obligation := seedFollowUpServeFixture(t, root, now.Add(-time.Hour))
+	defer store.Close()
+
+	service := followups.Service{
+		Store: store,
+		Now: func() time.Time {
+			return now
+		},
+	}
+	ctx := context.Background()
+	if mutated, err := runFollowUpCycle(ctx, service, now); err != nil || mutated != 1 {
+		t.Fatalf("runFollowUpCycle(first) = (%d, %v), want (1, nil)", mutated, err)
+	}
+	if mutated, err := runFollowUpCycle(ctx, service, now); err != nil || mutated != 0 {
+		t.Fatalf("runFollowUpCycle(second) = (%d, %v), want (0, nil)", mutated, err)
+	}
+
+	var taskCount int
+	if err := store.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM tasks
+		WHERE follow_up_obligation_id = ?
+	`, obligation.ID).Scan(&taskCount); err != nil {
+		t.Fatalf("COUNT(tasks) error = %v", err)
+	}
+	if taskCount != 1 {
+		t.Fatalf("task count = %d, want 1", taskCount)
+	}
+
+	var materializedCount int
+	if err := store.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM events
+		WHERE event_type = 'follow_up.materialized'
+		  AND stream_id = ?
+	`, obligation.ID).Scan(&materializedCount); err != nil {
+		t.Fatalf("COUNT(follow_up.materialized) error = %v", err)
+	}
+	if materializedCount != 1 {
+		t.Fatalf("follow_up.materialized count = %d, want 1", materializedCount)
+	}
+}
+
 func TestFollowUpLoopPausesLinkedObligationsForArchivedInitiative(t *testing.T) {
 	root := createRuntimeRoot(t)
 	writeRuntimeConfig(t, root, `

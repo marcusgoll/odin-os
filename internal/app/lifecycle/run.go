@@ -7638,6 +7638,12 @@ func runFollowUpCycle(ctx context.Context, followUpService followups.Service, no
 			continue
 		}
 
+		if _, err := followUpService.Store.GetTaskByFollowUpOccurrence(ctx, obligation.ID, obligation.OccurrenceKey()); err == nil {
+			continue
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return mutated, err
+		}
+
 		taskKey := followUpTaskKey(obligation)
 		_, err := followUpService.Materialize(ctx, followups.MaterializeParams{
 			ObligationID: obligation.ID,
