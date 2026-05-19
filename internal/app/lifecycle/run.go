@@ -350,6 +350,8 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runApprovals(ctx, app, args[1:], stdout)
 	case "review":
 		return runReview(ctx, app, args[1:], stdout)
+	case "snapshot":
+		return commands.RunSnapshot(ctx, app.Store, args[1:], stdout)
 	case "intake":
 		return runIntake(ctx, app, stdin, args[1:], stdout)
 	case "agenda":
