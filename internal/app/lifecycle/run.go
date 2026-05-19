@@ -99,8 +99,8 @@ var (
 	serveInitialHealthRetry   = 1 * time.Second
 	serveHealthConfig         = healthsvc.DefaultConfig()
 	serveListen               = net.Listen
-	runTUI                        = tui.Run
-	runTUIWithApp                 = tui.RunWithApp
+	runTUI                    = tui.Run
+	runTUIWithApp             = tui.RunWithApp
 )
 
 type serveLoopConfig struct {
@@ -667,7 +667,6 @@ func runRepl(ctx context.Context, app bootstrap.App, stdin io.Reader, stdout io.
 	}
 	return nil
 }
-
 
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
