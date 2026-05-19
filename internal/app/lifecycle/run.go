@@ -3912,8 +3912,23 @@ func runGoal(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 			return err
 		}
 		view := newGoalView(goal)
+		evidence, _ := app.Store.ListGoalEvidence(ctx, sqlite.ListGoalEvidenceParams{GoalID: goal.ID})
+		evidenceViews := make([]commands.GoalEvidenceView, 0, len(evidence))
+		for _, e := range evidence {
+			evidenceViews = append(evidenceViews, commands.GoalEvidenceView{
+				ID:           e.ID,
+				GoalID:       e.GoalID,
+				GoalRunID:    e.GoalRunID,
+				EvidenceType: e.EvidenceType,
+				Summary:      e.Summary,
+				URI:          e.URI,
+				PayloadJSON:  json.RawMessage(e.PayloadJSON),
+				CreatedBy:    e.CreatedBy,
+				CreatedAt:    e.CreatedAt,
+			})
+		}
 		if command.JSON {
-			return commands.WriteJSON(stdout, commands.GoalEnvelope{Goal: view})
+			return commands.WriteJSON(stdout, commands.GoalEnvelope{Goal: view, Evidence: evidenceViews})
 		}
 		_, err = fmt.Fprintf(stdout, "goal=%d status=%s title=%q\n", goal.ID, goal.Status, goal.Title)
 		return err
@@ -6862,8 +6877,10 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 		markRuntimeDegraded(ctx, deps, logger, "runtime heartbeat failed", err)
 		return
 	}
-	if _, err := deps.Notifications.RoutePendingEvents(ctx); err != nil {
-		logBackgroundError(logger, "notifications", err)
+	if deps.Notifications != nil {
+		if _, err := deps.Notifications.RoutePendingEvents(ctx); err != nil {
+			logBackgroundError(logger, "notifications", err)
+		}
 	}
 
 	report, safeToDispatch, err := deps.Health.DispatchReport(ctx, deps.RegistryHealthy)
