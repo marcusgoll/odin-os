@@ -1871,14 +1871,14 @@ type ListTaskCommentMentionsParams struct {
 }
 
 type TaskBlocker struct {
-	ID                   int64
-	TaskID               int64
-	AuthorCompanionID    *int64
-	Summary              string
-	Details              string
-	Status               string
-	CreatedAt            time.Time
-	ResolvedAt           *time.Time
+	ID                    int64
+	TaskID                int64
+	AuthorCompanionID     *int64
+	Summary               string
+	Details               string
+	Status                string
+	CreatedAt             time.Time
+	ResolvedAt            *time.Time
 	ResolvedByCompanionID *int64
 }
 

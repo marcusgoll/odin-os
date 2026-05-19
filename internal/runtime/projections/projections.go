@@ -2484,7 +2484,6 @@ func CountBlockedItemViews(ctx context.Context, queryer Queryer) (int, error) {
 	return count, rows.Err()
 }
 
-
 type TaskCommentCountView struct {
 	TaskID int64 `json:"task_id"`
 	Count  int   `json:"count"`

@@ -2292,7 +2292,6 @@ func TestUpdateMemorySummaryDetails(t *testing.T) {
 	}
 }
 
-
 func TestAgentsAsTeammates_CRUD(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(filepath.Join(t.TempDir(), "odin.db"))
@@ -2454,7 +2453,7 @@ func TestAgentsAsTeammates_CRUD(t *testing.T) {
 	}
 
 	resolvedBlocker, err := store.ResolveTaskBlocker(ctx, ResolveTaskBlockerParams{
-		BlockerID:            blocker.ID,
+		BlockerID:             blocker.ID,
 		ResolvedByCompanionID: &mentionedCompanion.ID,
 	})
 	if err != nil {

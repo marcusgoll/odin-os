@@ -54,13 +54,13 @@ const (
 )
 
 type taskScopeContext struct {
-	projectKey      string
-	initiativeKey   *string
-	companionKey    *string
-	companionID     *int64
-	companionName   string
-	companionIcon   string
-	companionColor  string
+	projectKey     string
+	initiativeKey  *string
+	companionKey   *string
+	companionID    *int64
+	companionName  string
+	companionIcon  string
+	companionColor string
 }
 
 type View struct {
