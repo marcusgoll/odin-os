@@ -48,7 +48,7 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
 	if err != nil {
 		return nil, err
 	}
@@ -11557,7 +11557,20 @@ func mapTaskIntakeError(err error) error {
 }
 
 func parseTime(value string) (time.Time, error) {
-	return time.Parse(time.RFC3339Nano, value)
+	formats := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.000000000Z",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+	}
+	for _, f := range formats {
+		if t, err := time.Parse(f, value); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("cannot parse %q as a known time format", value)
 }
 
 func parseNullableTime(value sql.NullString) (*time.Time, error) {

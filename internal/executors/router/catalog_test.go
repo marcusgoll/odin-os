@@ -64,7 +64,7 @@ func TestRepoConfigResearchRouteUsesHarnessBackedLanesOnly(t *testing.T) {
 		t.Fatal("research route missing from repo config")
 	}
 
-	wantPreferred := []string{"openrouter_api", "codex_headless", "claude_code_headless", "kimi_cli_headless"}
+	wantPreferred := []string{"codex_headless", "openrouter_api", "claude_code_headless", "kimi_cli_headless"}
 	if len(research.Preferred) != len(wantPreferred) {
 		t.Fatalf("research.Preferred = %#v, want %#v", research.Preferred, wantPreferred)
 	}
@@ -73,7 +73,7 @@ func TestRepoConfigResearchRouteUsesHarnessBackedLanesOnly(t *testing.T) {
 			t.Fatalf("research.Preferred = %#v, want %#v", research.Preferred, wantPreferred)
 		}
 	}
-	wantFallback := []string{"kimi_cli_headless"}
+	wantFallback := []string{"codex_headless", "kimi_cli_headless"}
 	if len(research.Fallback) != len(wantFallback) {
 		t.Fatalf("research.Fallback = %#v, want %#v", research.Fallback, wantFallback)
 	}

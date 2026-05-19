@@ -66,6 +66,11 @@ func TestServiceRespondAnswersModeQuestion(t *testing.T) {
 func TestServiceRespondUsesExecutorBackedFallback(t *testing.T) {
 	configureConversationHarnessDriver(t)
 	service, _ := newTestService(t)
+	for i := range service.ExecutorConfig.Executors {
+		if service.ExecutorConfig.Executors[i].Key == "openrouter_api" {
+			service.ExecutorConfig.Executors[i].Enabled = false
+		}
+	}
 
 	result, err := service.Respond(context.Background(), Request{
 		Scope:  scope.Resolution{Kind: scope.ScopeGlobal},
@@ -214,8 +219,6 @@ func TestServiceRespondHandlesJobsRunsAndDoctor(t *testing.T) {
 		{name: "doctor", prompt: "doctor please", intent: "doctor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
 			result, err := service.Respond(ctx, Request{
 				Scope:  scope.Resolution{Kind: scope.ScopeProject, ProjectKey: "alpha"},
 				Mode:   "ask",

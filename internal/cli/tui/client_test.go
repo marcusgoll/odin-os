@@ -70,7 +70,7 @@ func TestRunContinuousModeClearsScreenByDefault(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	writer := &cancelAfterWritesWriter{cancel: cancel, after: 1}
+	writer := &cancelAfterWritesWriter{cancel: cancel, after: 2}
 
 	err := Run(ctx, []string{
 		"--interval", "1ms",
@@ -80,8 +80,8 @@ func TestRunContinuousModeClearsScreenByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
-	if output := writer.String(); !strings.HasPrefix(output, "\x1b[H\x1b[2J") {
-		t.Fatalf("Run() output = %q, want clear-screen prefix", output)
+	if output := writer.String(); !strings.HasPrefix(output, enterAlternateScreen) {
+		t.Fatalf("Run() output = %q, want alternate-screen prefix", output)
 	}
 }
 
