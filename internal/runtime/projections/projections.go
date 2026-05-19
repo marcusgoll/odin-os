@@ -127,6 +127,8 @@ type CompanionSwarmView struct {
 	ActiveChildRunCount      int     `json:"active_child_run_count"`
 	BacklogCount             int     `json:"backlog_count"`
 	BudgetBacklogCount       int     `json:"budget_backlog_count"`
+	WorktreeLeaseIDs         []int64 `json:"worktree_lease_ids,omitempty"`
+	BranchNames              []string `json:"branch_names,omitempty"`
 }
 
 type OrchestrationView struct {
@@ -228,14 +230,16 @@ type FreshnessView struct {
 }
 
 type ProjectPortfolioView struct {
-	ProjectID            int64
-	ProjectKey           string
-	Name                 string
-	Scope                string
-	OpenTaskCount        int
-	ActiveRunCount       int
-	PendingApprovalCount int
-	OpenIncidentCount    int
+	ProjectID              int64
+	ProjectKey             string
+	Name                   string
+	Scope                  string
+	OpenTaskCount          int
+	ActiveRunCount         int
+	PendingApprovalCount   int
+	OpenIncidentCount      int
+	AutonomousGoalCount    int
+	ActiveAutonomousGoals  int
 }
 
 type WorkspaceOverviewView struct {

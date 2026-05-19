@@ -175,6 +175,16 @@ const (
 	EventFactoryRunClosed                   Type = "factory.run_closed"
 	EventFactoryRunFailed                   Type = "factory.run_failed"
 	EventFactoryReconcilerHeal              Type = "factory.reconciler_heal"
+	EventAutopilotGoalCreated               Type = "autopilot.goal_created"
+	EventAutopilotPlanGenerated             Type = "autopilot.plan_generated"
+	EventAutopilotSecurityReviewApproved    Type = "autopilot.security_review_approved"
+	EventAutopilotSecurityReviewRejected    Type = "autopilot.security_review_rejected"
+	EventAutopilotChildrenDispatched        Type = "autopilot.children_dispatched"
+	EventAutopilotChildFailed               Type = "autopilot.child_failed"
+	EventAutopilotReplanTriggered           Type = "autopilot.replan_triggered"
+	EventAutopilotCompleted                 Type = "autopilot.completed"
+	EventAutopilotFailed                    Type = "autopilot.failed"
+	EventAutopilotAborted                   Type = "autopilot.aborted"
 )
 
 const (
