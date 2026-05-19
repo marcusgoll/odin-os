@@ -2291,3 +2291,190 @@ func TestUpdateMemorySummaryDetails(t *testing.T) {
 		t.Fatal("memory summary updated event not found")
 	}
 }
+
+
+func TestAgentsAsTeammates_CRUD(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "odin.db"))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+
+	workspace, err := store.CreateWorkspace(ctx, CreateWorkspaceParams{
+		Key:                 "test-ws",
+		Name:                "Test Workspace",
+		OwnerRef:            "operator",
+		DefaultCompanionKey: "primary",
+		Status:              "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace() error = %v", err)
+	}
+
+	project, err := store.CreateProject(ctx, CreateProjectParams{
+		Key:           "odin-core",
+		Name:          "Odin Core",
+		Scope:         "odin-core",
+		GitRoot:       "/home/orchestrator/odin-os",
+		DefaultBranch: "main",
+		GitHubRepo:    "example/odin-os",
+		ManifestPath:  "config/projects.yaml",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject() error = %v", err)
+	}
+
+	companion, err := store.UpsertCompanion(ctx, UpsertCompanionParams{
+		WorkspaceID:         workspace.ID,
+		Key:                 "marcus",
+		Title:               "Marcus",
+		Kind:                "assistant",
+		Charter:             "Helpful assistant",
+		Status:              "active",
+		InitiativeScopeJSON: `{}`,
+		ToolPolicyJSON:      `{}`,
+		MemoryPolicyJSON:    `{}`,
+		PlanningPolicyJSON:  `{}`,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCompanion() error = %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "task-01",
+		Title:       "Test Task",
+		Status:      "queued",
+		Scope:       "odin-core",
+		RequestedBy: "operator",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+
+	updated, err := store.UpdateCompanionDisplay(ctx, UpdateCompanionDisplayParams{
+		CompanionID: companion.ID,
+		DisplayName: "Marcus",
+		Icon:        "🦉",
+		Color:       "#c084fc",
+	})
+	if err != nil {
+		t.Fatalf("UpdateCompanionDisplay() error = %v", err)
+	}
+	if updated.DisplayName != "Marcus" {
+		t.Fatalf("DisplayName = %q, want %q", updated.DisplayName, "Marcus")
+	}
+	if updated.Icon != "🦉" {
+		t.Fatalf("Icon = %q, want %q", updated.Icon, "🦉")
+	}
+	if updated.Color != "#c084fc" {
+		t.Fatalf("Color = %q, want %q", updated.Color, "#c084fc")
+	}
+
+	comment, err := store.CreateTaskComment(ctx, CreateTaskCommentParams{
+		TaskID:            task.ID,
+		AuthorCompanionID: &companion.ID,
+		Body:              "This is a test comment",
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskComment() error = %v", err)
+	}
+	if comment.ID == 0 {
+		t.Fatal("CreateTaskComment() returned zero ID")
+	}
+	if comment.Body != "This is a test comment" {
+		t.Fatalf("comment.Body = %q, want %q", comment.Body, "This is a test comment")
+	}
+
+	comments, err := store.ListTaskComments(ctx, ListTaskCommentsParams{TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("ListTaskComments() error = %v", err)
+	}
+	if len(comments) != 1 {
+		t.Fatalf("len(comments) = %d, want 1", len(comments))
+	}
+	if comments[0].Body != comment.Body {
+		t.Fatalf("comments[0].Body = %q, want %q", comments[0].Body, comment.Body)
+	}
+
+	mentionedCompanion, err := store.UpsertCompanion(ctx, UpsertCompanionParams{
+		WorkspaceID:         workspace.ID,
+		Key:                 "athena",
+		Title:               "Athena",
+		Kind:                "advisor",
+		Charter:             "Wise advisor",
+		Status:              "active",
+		InitiativeScopeJSON: `{}`,
+		ToolPolicyJSON:      `{}`,
+		MemoryPolicyJSON:    `{}`,
+		PlanningPolicyJSON:  `{}`,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCompanion() error = %v", err)
+	}
+
+	_, err = store.CreateTaskCommentMention(ctx, CreateTaskCommentMentionParams{
+		CommentID:            comment.ID,
+		MentionedCompanionID: mentionedCompanion.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskCommentMention() error = %v", err)
+	}
+
+	mentions, err := store.ListTaskCommentMentions(ctx, ListTaskCommentMentionsParams{CommentID: comment.ID})
+	if err != nil {
+		t.Fatalf("ListTaskCommentMentions() error = %v", err)
+	}
+	if len(mentions) != 1 {
+		t.Fatalf("len(mentions) = %d, want 1", len(mentions))
+	}
+	if mentions[0].MentionedCompanionID != mentionedCompanion.ID {
+		t.Fatalf("mentions[0].MentionedCompanionID = %d, want %d", mentions[0].MentionedCompanionID, mentionedCompanion.ID)
+	}
+
+	blocker, err := store.CreateTaskBlocker(ctx, CreateTaskBlockerParams{
+		TaskID:            task.ID,
+		AuthorCompanionID: &companion.ID,
+		Summary:           "Need more context",
+		Details:           "The requirements are unclear for edge cases",
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskBlocker() error = %v", err)
+	}
+	if blocker.ID == 0 {
+		t.Fatal("CreateTaskBlocker() returned zero ID")
+	}
+	if blocker.Status != "open" {
+		t.Fatalf("blocker.Status = %q, want %q", blocker.Status, "open")
+	}
+
+	resolvedBlocker, err := store.ResolveTaskBlocker(ctx, ResolveTaskBlockerParams{
+		BlockerID:            blocker.ID,
+		ResolvedByCompanionID: &mentionedCompanion.ID,
+	})
+	if err != nil {
+		t.Fatalf("ResolveTaskBlocker() error = %v", err)
+	}
+	if resolvedBlocker.Status != "resolved" {
+		t.Fatalf("resolvedBlocker.Status = %q, want %q", resolvedBlocker.Status, "resolved")
+	}
+	if resolvedBlocker.ResolvedAt == nil {
+		t.Fatal("resolvedBlocker.ResolvedAt is nil")
+	}
+
+	blockers, err := store.ListTaskBlockers(ctx, ListTaskBlockersParams{TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("ListTaskBlockers() error = %v", err)
+	}
+	if len(blockers) != 1 {
+		t.Fatalf("len(blockers) = %d, want 1", len(blockers))
+	}
+	if blockers[0].Status != "resolved" {
+		t.Fatalf("blockers[0].Status = %q, want %q", blockers[0].Status, "resolved")
+	}
+}
