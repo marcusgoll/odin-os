@@ -50,17 +50,17 @@ func Transition(from, to GoalState) error {
 
 // AutonomousGoalArtifact is stored in tasks.artifacts_json.
 type AutonomousGoalArtifact struct {
-	Type              string               `json:"type"`
-	Version           int                  `json:"version"`
-	Objective         string               `json:"objective"`
-	ProjectKey        string               `json:"project_key"`
-	Plan              GoalPlan             `json:"plan"`
-	ReplanCount       int                  `json:"replan_count"`
-	MaxReplan         int                  `json:"max_replan"`
-	SecurityReview    SecurityReviewResult `json:"security_review"`
-	ChildWorkItems    []string             `json:"child_work_items"`
-	TerminalReason    string               `json:"terminal_reason"`
-	PreviousPlanHashes []string            `json:"previous_plan_hashes"`
+	Type               string               `json:"type"`
+	Version            int                  `json:"version"`
+	Objective          string               `json:"objective"`
+	ProjectKey         string               `json:"project_key"`
+	Plan               GoalPlan             `json:"plan"`
+	ReplanCount        int                  `json:"replan_count"`
+	MaxReplan          int                  `json:"max_replan"`
+	SecurityReview     SecurityReviewResult `json:"security_review"`
+	ChildWorkItems     []string             `json:"child_work_items"`
+	TerminalReason     string               `json:"terminal_reason"`
+	PreviousPlanHashes []string             `json:"previous_plan_hashes"`
 }
 
 // GoalPlan describes the execution strategy and slices.

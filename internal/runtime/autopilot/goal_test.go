@@ -165,7 +165,7 @@ func TestGuardrailDetectsInfiniteLoop(t *testing.T) {
 		t.Fatalf("PlanHash error: %v", err)
 	}
 	artifact := AutonomousGoalArtifact{
-		Plan:              plan,
+		Plan:               plan,
 		PreviousPlanHashes: []string{hash},
 	}
 	abort, reason := DetectGuardrails(artifact)
