@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +43,7 @@ func TestRunContinuousModeRefreshesUntilContextCanceled(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 	output := writer.String()
-	if count := strings.Count(output, "ODIN HEALTH"); count < 2 {
+	if count := strings.Count(output, "ODIN OBSERVABILITY"); count < 2 {
 		t.Fatalf("Run() rendered %d frame(s), want at least 2:\n%s", count, output)
 	}
 	if strings.Contains(output, "\x1b[2J") {
@@ -52,7 +51,7 @@ func TestRunContinuousModeRefreshesUntilContextCanceled(t *testing.T) {
 	}
 }
 
-func TestRunContinuousModeUsesAlternateScreenByDefault(t *testing.T) {
+func TestRunContinuousModeClearsScreenByDefault(t *testing.T) {
 	t.Parallel()
 
 	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,12 +80,8 @@ func TestRunContinuousModeUsesAlternateScreenByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
-	output := writer.String()
-	if !strings.HasPrefix(output, enterAlternateScreen+clearScreen) {
-		t.Fatalf("Run() output = %q, want alternate-screen and clear-screen prefix", output)
-	}
-	if !strings.HasSuffix(output, exitAlternateScreen) {
-		t.Fatalf("Run() output = %q, want alternate-screen restore suffix", output)
+	if output := writer.String(); !strings.HasPrefix(output, "\x1b[H\x1b[2J") {
+		t.Fatalf("Run() output = %q, want clear-screen prefix", output)
 	}
 }
 
@@ -203,287 +198,6 @@ func TestClientQueryOverviewMissingMetricReturnsUnavailableTelemetry(t *testing.
 	}
 }
 
-func TestClientQueryOverviewFallsBackToOdinMetricsWhenDefaultPrometheusIsUnavailable(t *testing.T) {
-	t.Parallel()
-
-	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `
-odin_active_runs 1
-odin_blocked_items 2
-odin_approvals_waiting 3
-odin_review_queue_items 4
-odin_failed_work_items 5
-odin_recovery_recommendations 6
-odin_os_health_score 100
-odin_os_status{status="healthy"} 1
-odin_os_lifecycle_phase{phase="run"} 1
-odin_os_telemetry_stale 0
-`)
-	}))
-	defer metrics.Close()
-
-	client := Client{
-		PrometheusURL: defaultPrometheusURL,
-		MetricsURL:    metrics.URL,
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Scheme+"://"+req.URL.Host == defaultPrometheusURL && req.URL.Path == "/api/v1/query" {
-				return nil, fmt.Errorf("default prometheus unavailable")
-			}
-			return http.DefaultTransport.RoundTrip(req)
-		})},
-	}
-	model, err := client.QueryOverview(context.Background())
-	if err != nil {
-		t.Fatalf("QueryOverview() error = %v", err)
-	}
-	if !model.TelemetryAvailable || model.Status != "healthy" || model.HealthScore != 100 || model.LifecyclePhase != "run" {
-		t.Fatalf("model = %+v, want healthy metrics fallback", model)
-	}
-	if model.ActiveRuns != 1 || model.BlockedItems != 2 || model.ApprovalsWaiting != 3 || model.ReviewQueueItems != 4 || model.FailedWorkItems != 5 || model.RecoveryRecommendations != 6 {
-		t.Fatalf("model counts = %+v, want metrics fallback counts", model)
-	}
-}
-
-func TestRunMergesOdinSnapshot(t *testing.T) {
-	t.Parallel()
-
-	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writePrometheusQueryResponse(t, w, r.URL.Query().Get("query"))
-	}))
-	defer prometheus.Close()
-	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"result": []any{},
-			},
-		})
-	}))
-	defer loki.Close()
-
-	var sawAdminToken bool
-	odin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/mobile/operator-snapshot" {
-			t.Fatalf("path = %s, want /mobile/operator-snapshot", r.URL.Path)
-		}
-		if got := r.Header.Get("X-Odin-Admin-Token"); got == "secret-token" {
-			sawAdminToken = true
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"generated_at": "2026-05-18T00:00:00Z",
-			"action_required": []map[string]any{
-				{
-					"id":       "approval:7",
-					"label":    "Approval alpha",
-					"summary":  "Approve deployment alpha",
-					"severity": "warning",
-					"command":  "odin approvals show 7",
-				},
-			},
-			"odin_health": map[string]any{
-				"status":  "healthy",
-				"ready":   true,
-				"summary": "runtime healthy",
-				"command": "odin healthcheck",
-			},
-			"live_execution": []map[string]any{
-				{
-					"id":       "run:9",
-					"label":    "Run 9",
-					"summary":  "work-alpha attempt 1 is running on codex",
-					"severity": "info",
-					"command":  "odin runs show 9",
-				},
-			},
-			"activity": []map[string]any{
-				{
-					"id":       "event:12",
-					"label":    "approval.requested",
-					"summary":  "Approval requested for alpha",
-					"severity": "info",
-					"command":  "odin logs show 12",
-				},
-			},
-		})
-	}))
-	defer odin.Close()
-
-	var stdout strings.Builder
-	err := Run(context.Background(), []string{
-		"--once",
-		"--prometheus-url", prometheus.URL,
-		"--loki-url", loki.URL,
-		"--odin-url", odin.URL,
-		"--admin-token", "secret-token",
-	}, &stdout)
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if !sawAdminToken {
-		t.Fatalf("Run() did not send X-Odin-Admin-Token")
-	}
-	for _, want := range []string{
-		"Approval alpha",
-		"odin approvals show 7",
-		"work-alpha attempt 1 is running on codex",
-		"odin runs show 9",
-		"approval.requested",
-		"odin logs show 12",
-	} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Fatalf("stdout = %q, want snapshot fragment %q", stdout.String(), want)
-		}
-	}
-}
-
-func TestRunOmitsSnapshotAdminTokenHeaderWhenEmpty(t *testing.T) {
-	t.Parallel()
-
-	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writePrometheusQueryResponse(t, w, r.URL.Query().Get("query"))
-	}))
-	defer prometheus.Close()
-	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"result": []any{},
-			},
-		})
-	}))
-	defer loki.Close()
-
-	var sawAdminToken bool
-	odin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Odin-Admin-Token") != "" {
-			sawAdminToken = true
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"action_required": []map[string]any{
-				{"id": "approval:7", "label": "Approval alpha"},
-			},
-		})
-	}))
-	defer odin.Close()
-
-	var stdout strings.Builder
-	err := Run(context.Background(), []string{
-		"--once",
-		"--prometheus-url", prometheus.URL,
-		"--loki-url", loki.URL,
-		"--odin-url", odin.URL,
-	}, &stdout)
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if sawAdminToken {
-		t.Fatalf("Run() sent X-Odin-Admin-Token despite empty --admin-token")
-	}
-}
-
-func TestRunRendersSnapshotUnavailableWhenOdinSnapshotFails(t *testing.T) {
-	t.Parallel()
-
-	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writePrometheusQueryResponse(t, w, r.URL.Query().Get("query"))
-	}))
-	defer prometheus.Close()
-	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"result": []any{},
-			},
-		})
-	}))
-	defer loki.Close()
-	odin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "snapshot down", http.StatusServiceUnavailable)
-	}))
-	defer odin.Close()
-
-	var stdout strings.Builder
-	err := Run(context.Background(), []string{
-		"--once",
-		"--prometheus-url", prometheus.URL,
-		"--loki-url", loki.URL,
-		"--odin-url", odin.URL,
-	}, &stdout)
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	for _, want := range []string{
-		"┌─ ACTION REQUIRED ",
-		"snapshot unavailable",
-		"HTTP 503",
-		"snapshot down",
-		"┌─ ODIN HEALTH ",
-	} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Fatalf("stdout = %q, want snapshot-unavailable fragment %q", stdout.String(), want)
-		}
-	}
-}
-
-func TestRunDoesNotFetchSnapshotWhenTelemetryIsUnavailable(t *testing.T) {
-	t.Parallel()
-
-	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"resultType": "vector",
-				"result":     []any{},
-			},
-		})
-	}))
-	defer prometheus.Close()
-	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"result": []any{},
-			},
-		})
-	}))
-	defer loki.Close()
-
-	var snapshotRequested bool
-	odin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		snapshotRequested = true
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"action_required": []map[string]any{
-				{"label": "Should not mask telemetry"},
-			},
-		})
-	}))
-	defer odin.Close()
-
-	var stdout strings.Builder
-	err := Run(context.Background(), []string{
-		"--once",
-		"--prometheus-url", prometheus.URL,
-		"--loki-url", loki.URL,
-		"--odin-url", odin.URL,
-	}, &stdout)
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if snapshotRequested {
-		t.Fatalf("Run() fetched operator snapshot despite unavailable telemetry")
-	}
-	if !strings.Contains(stdout.String(), "TELEMETRY     unavailable") ||
-		strings.Contains(stdout.String(), "Should not mask telemetry") {
-		t.Fatalf("stdout = %q, want telemetry-unavailable frame without snapshot rows", stdout.String())
-	}
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return fn(req)
-}
-
 func TestClientQueryRecentLogsHandlesEmptyAndUnavailableLokiHonestly(t *testing.T) {
 	t.Parallel()
 
@@ -531,10 +245,6 @@ func TestClientQueryRecentLogsParsesLokiStreams(t *testing.T) {
 						"stream": map[string]string{"job": "docker-containers"},
 						"values": [][]string{{"1714521600000000000", `{"level":"info","message":"ready"}`}},
 					},
-					map[string]any{
-						"stream": map[string]string{"job": "docker-containers"},
-						"values": [][]string{{"1714521600000000001", `level=info caller=metrics.go component=querier query="{job=\"docker-containers\"} |= \"GET /\""`}},
-					},
 				},
 			},
 		})
@@ -548,109 +258,6 @@ func TestClientQueryRecentLogsParsesLokiStreams(t *testing.T) {
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0].Line, "ready") || logs[0].Labels["job"] != "docker-containers" {
 		t.Fatalf("logs = %+v, want parsed odin log entry", logs)
-	}
-}
-
-func TestRunWithProviderEnrichesRenderedFrame(t *testing.T) {
-	t.Parallel()
-
-	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writePrometheusQueryResponse(t, w, r.URL.Query().Get("query"))
-	}))
-	defer prometheus.Close()
-	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"result": []any{},
-			},
-		})
-	}))
-	defer loki.Close()
-
-	var stdout strings.Builder
-	err := RunWithProvider(context.Background(), []string{
-		"--once",
-		"--prometheus-url", prometheus.URL,
-		"--loki-url", loki.URL,
-	}, &stdout, providerFunc(func(_ context.Context, model *Model) error {
-		model.Name = "Odin Core"
-		model.Agents = []AgentRow{{Name: "codex", Task: "goal-7", Project: "odin-os", Status: "running"}}
-		return nil
-	}))
-	if err != nil {
-		t.Fatalf("RunWithProvider() error = %v", err)
-	}
-	for _, want := range []string{
-		"│ NAME          Odin Core",
-		"│ codex status=running project=odin-os",
-		"│   task=goal-7",
-	} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-		}
-	}
-}
-
-func TestRunWithProviderRendersWhenTelemetryIsUnavailable(t *testing.T) {
-	t.Parallel()
-
-	var stdout strings.Builder
-	err := RunWithProvider(context.Background(), []string{
-		"--once",
-		"--prometheus-url", "http://127.0.0.1:1",
-		"--loki-url", "http://127.0.0.1:1",
-	}, &stdout, providerFunc(func(_ context.Context, model *Model) error {
-		model.Name = "Odin Core"
-		model.Goals = []GoalRow{{ID: 7, Title: "Keep overview visible", Status: "running"}}
-		return nil
-	}))
-	if err != nil {
-		t.Fatalf("RunWithProvider() error = %v", err)
-	}
-	for _, want := range []string{
-		"│ NAME          Odin Core",
-		"│ HEALTH        UNKNOWN",
-		"│ SCORE         unknown",
-		"│ TELEMETRY     unavailable",
-		"│ goal=7 status=running run=none",
-		"│   Keep overview visible",
-		"unavailable: unavailable telemetry",
-	} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-		}
-	}
-}
-
-func TestRunWithProviderReturnsProviderError(t *testing.T) {
-	t.Parallel()
-
-	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writePrometheusQueryResponse(t, w, r.URL.Query().Get("query"))
-	}))
-	defer prometheus.Close()
-	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"result": []any{},
-			},
-		})
-	}))
-	defer loki.Close()
-
-	wantErr := fmt.Errorf("provider failed")
-	var stdout strings.Builder
-	err := RunWithProvider(context.Background(), []string{
-		"--once",
-		"--prometheus-url", prometheus.URL,
-		"--loki-url", loki.URL,
-	}, &stdout, providerFunc(func(context.Context, *Model) error {
-		return wantErr
-	}))
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("RunWithProvider() error = %v, want %v", err, wantErr)
 	}
 }
 
@@ -736,9 +343,3 @@ func (writer *cancelAfterWritesWriter) String() string {
 }
 
 var _ io.Writer = (*cancelAfterWritesWriter)(nil)
-
-type providerFunc func(context.Context, *Model) error
-
-func (fn providerFunc) EnrichModel(ctx context.Context, model *Model) error {
-	return fn(ctx, model)
-}

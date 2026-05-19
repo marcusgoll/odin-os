@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +24,6 @@ import (
 	appbackup "odin-os/internal/app/backup"
 	"odin-os/internal/app/bootstrap"
 	appconfig "odin-os/internal/app/config"
-	clicommands "odin-os/internal/cli/commands"
 	commands "odin-os/internal/cli/commands"
 	clioverview "odin-os/internal/cli/overview"
 	clirender "odin-os/internal/cli/render"
@@ -66,6 +64,7 @@ import (
 	"odin-os/internal/runtime/socialcopilot"
 	runtimestate "odin-os/internal/runtime/state"
 	"odin-os/internal/runtime/supervision"
+	"odin-os/internal/runtime/teams"
 	"odin-os/internal/runtime/triggers"
 	"odin-os/internal/store/sqlite"
 	"odin-os/internal/telemetry/logs"
@@ -78,7 +77,7 @@ import (
 
 var errRuntimeNotReady = errors.New("runtime not ready")
 
-const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work factory scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser x task initiative companion profile followup trigger scheduler transition skills design provider e2e\n\nRun detail: odin runs show <id>"
+const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work factory scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser x task initiative companion team profile followup trigger scheduler transition skills design provider e2e\n\nRun detail: odin runs show <id>"
 const runsUsage = "usage: odin runs [--json] | odin runs show <run-id> | odin runs routing (--run <run-id>|--task <id|key>) [--json]"
 
 const schedulerUsage = "usage: odin scheduler tick [now=<RFC3339>] [recovery=<true|false>] [--dry-run|dry_run=<true|false>] [--json]"
@@ -101,7 +100,8 @@ var (
 	serveInitialHealthRetry   = 1 * time.Second
 	serveHealthConfig         = healthsvc.DefaultConfig()
 	serveListen               = net.Listen
-	runTUI                    = runTUICommand
+	runTUI                        = tui.Run
+	runTUIWithApp                 = tui.RunWithApp
 )
 
 type serveLoopConfig struct {
@@ -319,7 +319,11 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "capabilities":
 		return runCapabilities(ctx, app, args[1:], stdout)
 	case "tui":
-		return runTUI(ctx, app, args[1:], stdout)
+		state, err := loadCLIState(app)
+		if err != nil {
+			return err
+		}
+		return runTUIWithApp(ctx, app, state.Scope, args[1:], stdout)
 	case "status":
 		return runStatus(ctx, app, cfg, args[1:], stdout)
 	case "legacy":
@@ -396,6 +400,8 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runInitiative(ctx, app, args[1:], stdout)
 	case "companion":
 		return runCompanion(ctx, app, args[1:], stdout)
+	case "team":
+		return runTeam(ctx, app, args[1:], stdout)
 	case "profile":
 		return commands.RunProfile(ctx, app.Store, args[1:], stdout)
 	case "followup":
@@ -663,536 +669,6 @@ func runRepl(ctx context.Context, app bootstrap.App, stdin io.Reader, stdout io.
 	return nil
 }
 
-func runTUICommand(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
-	return tui.RunWithProvider(ctx, args, stdout, tuiModelProvider{app: app})
-}
-
-type tuiModelProvider struct {
-	app bootstrap.App
-}
-
-func (provider tuiModelProvider) EnrichModel(ctx context.Context, model *tui.Model) error {
-	workspaceView, err := projections.GetWorkspaceOverviewView(ctx, provider.app.Store.DB(), workspaces.DefaultWorkspaceKey)
-	if err == nil {
-		model.Name = firstNonEmpty(workspaceView.Name, workspaceView.WorkspaceKey, "odin")
-		if model.ActiveRuns == 0 {
-			model.ActiveRuns = workspaceView.ActiveRunCount
-		}
-		if model.ApprovalsWaiting == 0 {
-			model.ApprovalsWaiting = workspaceView.PendingApprovalCount
-		}
-		if model.BlockedItems == 0 {
-			model.BlockedItems = workspaceView.BlockedWorkItemCount
-		}
-	} else if errors.Is(err, sql.ErrNoRows) {
-		model.Name = "odin"
-	} else {
-		return err
-	}
-
-	activeRuns, err := projections.ListActiveRunViews(ctx, provider.app.Store.DB())
-	if err != nil {
-		return err
-	}
-	if len(activeRuns) > 0 {
-		model.ActiveRuns = len(activeRuns)
-	}
-	for _, run := range activeRuns {
-		model.LiveExecution = append(model.LiveExecution, tui.SnapshotRow{
-			ID:       fmt.Sprintf("run:%d", run.RunID),
-			Label:    fmt.Sprintf("Run %d", run.RunID),
-			Summary:  fmt.Sprintf("%s attempt %d is %s on %s", run.TaskKey, run.Attempt, run.Status, run.Executor),
-			Severity: run.Status,
-			Command:  fmt.Sprintf("odin runs show %d", run.RunID),
-		})
-		model.Agents = append(model.Agents, tui.AgentRow{
-			Name:    firstNonEmpty(run.Executor, fmt.Sprintf("run-%d", run.RunID)),
-			Task:    firstNonEmpty(run.TaskKey, fmt.Sprintf("task-%d", run.TaskID)),
-			Project: run.ProjectKey,
-			Status:  run.Status,
-		})
-		if len(model.Agents) >= 6 {
-			break
-		}
-	}
-	if len(model.Agents) < 6 {
-		model.Agents = append(model.Agents, listTUITmuxAgentRows(ctx, 6-len(model.Agents))...)
-	}
-
-	flows, err := listTUIFlowRows(ctx, provider.app.Store.DB())
-	if err != nil {
-		return err
-	}
-	model.Flows = append(model.Flows, flows...)
-
-	approvals, err := projections.ListPendingApprovalViews(ctx, provider.app.Store.DB())
-	if err != nil {
-		return err
-	}
-	if len(approvals) > 0 {
-		model.ApprovalsWaiting = len(approvals)
-	}
-	for _, approval := range approvals {
-		model.Approvals = append(model.Approvals, tui.ApprovalRow{
-			ID:       approval.ApprovalID,
-			Task:     firstNonEmpty(approval.TaskKey, fmt.Sprintf("task-%d", approval.TaskID)),
-			Project:  approval.ProjectKey,
-			Status:   approval.Status,
-			Resolver: "unknown",
-		})
-		if len(model.Approvals) >= 6 {
-			break
-		}
-	}
-
-	goals, err := provider.app.Store.ListGoals(ctx, sqlite.ListGoalsParams{})
-	if err != nil {
-		return err
-	}
-	for _, goal := range goals {
-		if goal.Status == sqlite.GoalStatusCompleted {
-			continue
-		}
-		currentRun := ""
-		if goal.CurrentRunID != nil {
-			currentRun = fmt.Sprintf("%d", *goal.CurrentRunID)
-		}
-		model.Goals = append(model.Goals, tui.GoalRow{
-			ID:         goal.ID,
-			Title:      goal.Title,
-			Status:     string(goal.Status),
-			CurrentRun: currentRun,
-		})
-		if len(model.Goals) >= 6 {
-			break
-		}
-	}
-
-	now := time.Now()
-	triggers, err := provider.app.Store.ListAutomationTriggers(ctx, sqlite.ListAutomationTriggersParams{WorkspaceID: workspaces.DefaultWorkspaceKey})
-	if err != nil {
-		return err
-	}
-	projectKeys := make(map[int64]string)
-	for _, trigger := range triggers {
-		projectKey, err := provider.projectKey(ctx, trigger.ProjectID, projectKeys)
-		if err != nil {
-			return err
-		}
-		lastWorkStatus := ""
-		lastWorkDetail := ""
-		lastWorkReview := ""
-		if trigger.LastWorkItemID != nil {
-			task, err := provider.app.Store.GetTask(ctx, *trigger.LastWorkItemID)
-			if err == nil {
-				lastWorkStatus = task.Status
-				lastWorkDetail = firstNonEmpty(task.LastError, task.BlockedReason, task.TerminalReason)
-				if task.Status == "failed" {
-					lastWorkReview = fmt.Sprintf("failed-work:%d", task.ID)
-				}
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-		model.Schedules = append(model.Schedules, tui.ScheduleRoutineRow{
-			Source:         "schedule",
-			Key:            trigger.Key,
-			Project:        firstNonEmpty(projectKey, trigger.InitiativeKey),
-			Status:         trigger.Status,
-			DueStatus:      tuiAutomationTriggerDueStatus(trigger, now),
-			NextDueAt:      formatTUITimePtr(trigger.NextEligibleAt),
-			LastRanAt:      formatTUITimePtr(trigger.LastMaterializedAt),
-			LastWorkItem:   trigger.LastWorkItemKey,
-			LastWorkStatus: lastWorkStatus,
-			LastWorkDetail: lastWorkDetail,
-			LastWorkReview: lastWorkReview,
-		})
-	}
-	followUps, err := projections.ListFollowUpSummaryViews(ctx, provider.app.Store.DB(), workspaces.DefaultWorkspaceKey, now)
-	if err != nil {
-		return err
-	}
-	for _, followUp := range followUps {
-		model.Schedules = append(model.Schedules, tui.ScheduleRoutineRow{
-			Source:    "routine",
-			Key:       fmt.Sprintf("%d", followUp.ObligationID),
-			Project:   followUp.TargetProjectKey,
-			Status:    followUp.Status,
-			DueStatus: followUp.DueStatus,
-			NextDueAt: followUp.NextDueAt.UTC().Format(time.RFC3339),
-			LastRanAt: formatTUITimePtr(followUp.LastCompletedAt),
-		})
-	}
-
-	handoffs, err := provider.app.Store.ListPullRequestHandoffs(ctx, sqlite.ListPullRequestHandoffsParams{})
-	if err != nil {
-		return err
-	}
-	projectNames := make(map[int64]string)
-	for _, handoff := range handoffs {
-		if handoff.State == "closed" && handoff.ReviewState == "merged" {
-			continue
-		}
-		if _, ok := projectNames[handoff.ProjectID]; !ok {
-			project, err := provider.app.Store.GetProject(ctx, handoff.ProjectID)
-			if err == nil {
-				projectNames[handoff.ProjectID] = firstNonEmpty(project.Key, project.Name)
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-		model.PullRequests = append(model.PullRequests, tui.PullRequestRow{
-			Project: firstNonEmpty(projectNames[handoff.ProjectID], fmt.Sprintf("project-%d", handoff.ProjectID)),
-			Repo:    handoff.Repo,
-			Number:  handoff.Number,
-			Title:   handoff.Title,
-			State:   firstNonEmpty(handoff.State, handoff.ReviewState),
-			CI:      "not_wired",
-			URL:     handoff.URL,
-		})
-		if len(model.PullRequests) >= 6 {
-			break
-		}
-	}
-	eventLogs, err := listTUILogEntries(ctx, provider.app.Store)
-	if err != nil {
-		return err
-	}
-	if len(eventLogs) > 0 {
-		model.Logs = eventLogs
-		model.LogsUnavailable = ""
-	}
-	return nil
-}
-
-func (provider tuiModelProvider) projectKey(ctx context.Context, projectID int64, cache map[int64]string) (string, error) {
-	if projectID == 0 {
-		return "", nil
-	}
-	if key, ok := cache[projectID]; ok {
-		return key, nil
-	}
-	project, err := provider.app.Store.GetProject(ctx, projectID)
-	if errors.Is(err, sql.ErrNoRows) {
-		cache[projectID] = ""
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	cache[projectID] = firstNonEmpty(project.Key, project.Name)
-	return cache[projectID], nil
-}
-
-func formatTUITimePtr(value *time.Time) string {
-	if value == nil {
-		return ""
-	}
-	return value.UTC().Format(time.RFC3339)
-}
-
-func tuiAutomationTriggerDueStatus(trigger sqlite.AutomationTrigger, now time.Time) string {
-	if trigger.Status != "enabled" {
-		return trigger.Status
-	}
-	if trigger.NextEligibleAt == nil {
-		return "manual"
-	}
-	if trigger.NextEligibleAt.After(now.UTC()) {
-		if trigger.LastEvaluatedAt != nil && (trigger.LastMaterializedAt == nil || trigger.LastEvaluatedAt.After(*trigger.LastMaterializedAt)) {
-			return "deferred"
-		}
-		return "waiting"
-	}
-	return "due"
-}
-
-func listTUITmuxAgentRows(ctx context.Context, limit int) []tui.AgentRow {
-	if limit <= 0 {
-		return nil
-	}
-	tmuxCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-	defer cancel()
-
-	output, err := exec.CommandContext(
-		tmuxCtx,
-		"tmux",
-		"list-panes",
-		"-a",
-		"-F",
-		"#{session_name}|#{session_attached}|#{pane_current_command}|#{pane_current_path}",
-	).Output()
-	if err != nil {
-		return nil
-	}
-	return parseTUITmuxAgentRows(string(output), limit)
-}
-
-func parseTUITmuxAgentRows(output string, limit int) []tui.AgentRow {
-	if limit <= 0 {
-		return nil
-	}
-	type paneRow struct {
-		session  string
-		attached string
-		command  string
-		cwd      string
-	}
-	bySession := map[string]paneRow{}
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "|", 4)
-		if len(parts) != 4 {
-			continue
-		}
-		session := strings.TrimSpace(parts[0])
-		if !strings.HasPrefix(session, "odin-") {
-			continue
-		}
-		if _, exists := bySession[session]; exists {
-			continue
-		}
-		bySession[session] = paneRow{
-			session:  session,
-			attached: strings.TrimSpace(parts[1]),
-			command:  strings.TrimSpace(parts[2]),
-			cwd:      strings.TrimSpace(parts[3]),
-		}
-	}
-	sessions := make([]string, 0, len(bySession))
-	for session := range bySession {
-		sessions = append(sessions, session)
-	}
-	sort.Strings(sessions)
-	if len(sessions) > limit {
-		sessions = sessions[:limit]
-	}
-	rows := make([]tui.AgentRow, 0, len(sessions))
-	for _, session := range sessions {
-		pane := bySession[session]
-		status := "detached"
-		if pane.attached != "0" && pane.attached != "" {
-			status = "attached"
-		}
-		project := "tmux"
-		if pane.cwd != "" {
-			project = filepath.Base(pane.cwd)
-		}
-		role := strings.TrimPrefix(session, "odin-")
-		taskParts := []string{}
-		if role != "" {
-			taskParts = append(taskParts, "role="+role)
-		}
-		if pane.command != "" {
-			taskParts = append(taskParts, "command="+pane.command)
-		}
-		if pane.cwd != "" {
-			taskParts = append(taskParts, "cwd="+pane.cwd)
-		}
-		rows = append(rows, tui.AgentRow{
-			Name:    session,
-			Task:    strings.Join(taskParts, " "),
-			Project: project,
-			Status:  status,
-		})
-	}
-	return rows
-}
-
-func listTUIFlowRows(ctx context.Context, db *sql.DB) ([]tui.FlowRow, error) {
-	inbox, err := listTUIInboxRows(ctx, db, 3)
-	if err != nil {
-		return nil, err
-	}
-	outbox, err := listTUIOutboxRows(ctx, db, 3)
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]tui.FlowRow, 0, len(inbox)+len(outbox))
-	rows = append(rows, inbox...)
-	rows = append(rows, outbox...)
-	if len(rows) > 6 {
-		return rows[:6], nil
-	}
-	return rows, nil
-}
-
-func listTUILogEntries(ctx context.Context, store *sqlite.Store) ([]tui.LogEntry, error) {
-	rows, err := store.DB().QueryContext(ctx, `
-		SELECT id, stream_type, stream_id, event_type, event_version, scope, project_id, task_id, run_id, payload_json, occurred_at
-		FROM events
-		ORDER BY id DESC
-		LIMIT 12
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	records := make([]runtimeevents.Record, 0, 12)
-	for rows.Next() {
-		var record runtimeevents.Record
-		var streamType string
-		var eventType string
-		var occurredAt string
-		var payload string
-		var projectID sql.NullInt64
-		var taskID sql.NullInt64
-		var runID sql.NullInt64
-		if err := rows.Scan(
-			&record.ID,
-			&streamType,
-			&record.StreamID,
-			&eventType,
-			&record.Version,
-			&record.Scope,
-			&projectID,
-			&taskID,
-			&runID,
-			&payload,
-			&occurredAt,
-		); err != nil {
-			return nil, err
-		}
-		record.Payload = json.RawMessage(payload)
-		record.StreamType = runtimeevents.StreamType(streamType)
-		record.Type = runtimeevents.Type(eventType)
-		if projectID.Valid {
-			value := projectID.Int64
-			record.ProjectID = &value
-		}
-		if taskID.Valid {
-			value := taskID.Int64
-			record.TaskID = &value
-		}
-		if runID.Valid {
-			value := runID.Int64
-			record.RunID = &value
-		}
-		parsed, err := time.Parse(time.RFC3339Nano, occurredAt)
-		if err == nil {
-			record.OccurredAt = parsed
-		}
-		records = append(records, record)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for left, right := 0, len(records)-1; left < right; left, right = left+1, right-1 {
-		records[left], records[right] = records[right], records[left]
-	}
-	summaries, err := runtimeoverview.BuildActivityEventSummaries(ctx, store, records, false)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]tui.LogEntry, 0, len(summaries))
-	for _, summary := range summaries {
-		entries = append(entries, tui.LogEntry{
-			Timestamp: summary.OccurredAt,
-			Line:      firstNonEmpty(summary.Summary, summary.EventType),
-			Labels: map[string]string{
-				"source":     "odin_events",
-				"event_type": summary.EventType,
-				"stream":     fmt.Sprintf("%s:%d", summary.StreamType, summary.StreamID),
-			},
-		})
-	}
-	return entries, nil
-}
-
-func listTUIInboxRows(ctx context.Context, db *sql.DB, limit int) ([]tui.FlowRow, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT 'intake#' || id, source_family || '/' || event_kind, status, COALESCE(NULLIF(summary, ''), subject)
-		FROM intake_items
-		ORDER BY received_at DESC, id DESC
-		LIMIT ?
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	flows := make([]tui.FlowRow, 0, limit)
-	for rows.Next() {
-		var flow tui.FlowRow
-		flow.Direction = "IN"
-		if err := rows.Scan(&flow.Ref, &flow.Source, &flow.Status, &flow.Subject); err != nil {
-			return nil, err
-		}
-		flows = append(flows, flow)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(flows) >= limit {
-		return flows, nil
-	}
-
-	taskRows, err := db.QueryContext(ctx, `
-		SELECT 'task-intake#' || ti.id, ti.source || '/' || ti.intake_type, t.status, COALESCE(NULLIF(t.summary, ''), t.title)
-		FROM task_intakes ti
-		JOIN tasks t ON t.id = ti.task_id
-		ORDER BY ti.created_at DESC, ti.id DESC
-		LIMIT ?
-	`, limit-len(flows))
-	if err != nil {
-		return nil, err
-	}
-	defer taskRows.Close()
-	for taskRows.Next() {
-		var flow tui.FlowRow
-		flow.Direction = "IN"
-		if err := taskRows.Scan(&flow.Ref, &flow.Source, &flow.Status, &flow.Subject); err != nil {
-			return nil, err
-		}
-		flows = append(flows, flow)
-	}
-	return flows, taskRows.Err()
-}
-
-func listTUIOutboxRows(ctx context.Context, db *sql.DB, limit int) ([]tui.FlowRow, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT ref, source, status, subject
-		FROM (
-			SELECT 'artifact#' || ra.id AS ref,
-				ra.artifact_type AS source,
-				r.status AS status,
-				COALESCE(NULLIF(ra.summary, ''), NULLIF(r.summary, ''), t.title) AS subject,
-				ra.created_at AS observed_at
-			FROM run_artifacts ra
-			JOIN runs r ON r.id = ra.run_id
-			JOIN tasks t ON t.id = r.task_id
-			UNION ALL
-			SELECT 'run#' || r.id AS ref,
-				r.executor AS source,
-				r.status AS status,
-				COALESCE(NULLIF(r.summary, ''), NULLIF(t.summary, ''), t.title) AS subject,
-				COALESCE(r.finished_at, r.started_at) AS observed_at
-			FROM runs r
-			JOIN tasks t ON t.id = r.task_id
-		)
-		ORDER BY observed_at DESC
-		LIMIT ?
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	flows := make([]tui.FlowRow, 0, limit)
-	for rows.Next() {
-		var flow tui.FlowRow
-		flow.Direction = "OUT"
-		if err := rows.Scan(&flow.Ref, &flow.Source, &flow.Status, &flow.Subject); err != nil {
-			return nil, err
-		}
-		flows = append(flows, flow)
-	}
-	return flows, rows.Err()
-}
 
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
@@ -5359,6 +4835,58 @@ func runCompanion(ctx context.Context, app bootstrap.App, args []string, stdout 
 	}
 }
 
+func runTeam(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+	_, err := commands.ParseTeam(args)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("team tasks are not yet supported")
+}
+
+func runTeam(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+	command, err := commands.ParseTeam(args)
+	if err != nil {
+		return err
+	}
+
+	resolved, err := companionRunScope(app)
+	if err != nil {
+		return err
+	}
+
+	jobService := newJobService(app).Service
+	service := teams.Service{
+		Store:            app.Store,
+		Jobs:             jobService,
+		RegistrySnapshot: app.RegistrySnapshot,
+		Executors:        app.Executors,
+		ExecutorConfig:   app.ExecutorConfig,
+		ModelRegistry:    app.ModelRegistry,
+	}
+
+	task, err := service.RunTeam(ctx, teams.TeamInput{
+		ResolvedScope: resolved,
+		AgentKey:      command.AgentKey,
+		RequestedBy:   "operator",
+		Intent:        command.Intent,
+	})
+	if err != nil {
+		return err
+	}
+
+	if command.JSON {
+		return commands.WriteJSON(stdout, map[string]interface{}{
+			"task_id": task.ID,
+			"key":     task.Key,
+			"status":  task.Status,
+			"intent":  command.Intent,
+			"agent":   command.AgentKey,
+		})
+	}
+	_, err = fmt.Fprintf(stdout, "team task=%s status=%s agent=%s intent=%q\n", task.Key, task.Status, command.AgentKey, command.Intent)
+	return err
+}
+
 func companionDelegateInputs(command commands.CompanionCommand) map[string]string {
 	inputs := map[string]string{
 		"portal_track": command.PortalTrack,
@@ -6492,7 +6020,7 @@ func runTransition(ctx context.Context, app bootstrap.App, args []string, stdout
 }
 
 func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
-	command, err := clicommands.ParseTask(args)
+	command, err := commands.ParseTask(args)
 	if err != nil {
 		return err
 	}
@@ -6520,7 +6048,7 @@ func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 	}
 
 	if command.Name == "create" {
-		return clicommands.WriteJSON(stdout, clicommands.TaskCreateView{
+		return commands.WriteJSON(stdout, commands.TaskCreateView{
 			ID:     task.ID,
 			Key:    task.Key,
 			Status: task.Status,
@@ -6544,14 +6072,14 @@ func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		return err
 	}
 
-	return clicommands.WriteJSON(stdout, clicommands.TaskRunView{
-		Task: clicommands.TaskCreateView{
+	return commands.WriteJSON(stdout, commands.TaskRunView{
+		Task: commands.TaskCreateView{
 			ID:     task.ID,
 			Key:    task.Key,
 			Status: task.Status,
 			Scope:  task.Scope,
 		},
-		Run: &clicommands.TaskRunResultView{
+		Run: &commands.TaskRunResultView{
 			ID:       run.ID,
 			Executor: run.Executor,
 			Status:   run.Status,

@@ -1803,3 +1803,54 @@ type RecordDelegationReuseEventParams struct {
 	DelegationID int64
 	Reason       string
 }
+
+type TaskMessage struct {
+	ID          int64
+	TaskID      int64
+	FromRunID   *int64
+	ToRunID     *int64
+	MessageType string
+	Payload     string
+	CreatedAt   time.Time
+}
+
+type CreateTaskMessageParams struct {
+	TaskID      int64
+	FromRunID   *int64
+	ToRunID     *int64
+	MessageType string
+	Payload     string
+}
+
+type ListTaskMessagesParams struct {
+	TaskID    int64
+	FromRunID *int64
+	ToRunID   *int64
+}
+
+type TeamTask struct {
+	TaskID            int64
+	ConvergencePolicy string
+	CreatedAt         time.Time
+}
+
+type CreateTeamTaskParams struct {
+	TaskID            int64
+	ConvergencePolicy string
+}
+
+type TeamMemberProfile struct {
+	Role         string   `yaml:"role"`
+	Executor     string   `yaml:"executor"`
+	SkillKey     string   `yaml:"skill_key"`
+	ModelRef     string   `yaml:"model_ref"`
+	Tools        []string `yaml:"tools"`
+	MemoryScopes []string `yaml:"memory_scopes"`
+}
+
+type TeamProfile struct {
+	Enabled           bool                `yaml:"enabled"`
+	ConvergencePolicy string              `yaml:"convergence_policy"`
+	MaxTurns          int                 `yaml:"max_turns"`
+	Members           []TeamMemberProfile `yaml:"members"`
+}

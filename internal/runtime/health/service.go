@@ -622,7 +622,9 @@ func (service Service) runtimeCheck(ctx context.Context, now time.Time, config C
 	switch err {
 	case nil:
 	case sql.ErrNoRows:
-		return Check{}, false, nil
+		check.Status = StatusHealthy
+		check.Summary = "runtime state has not been recorded"
+		return check, false, nil
 	default:
 		return Check{}, false, err
 	}

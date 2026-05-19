@@ -46,6 +46,7 @@ type Dependencies struct {
 	EmailActionSendmail  string
 	Admin                AdminActions
 	Tmux                 TmuxStatusProvider
+	N8NWebhookToken      string
 	GitHubWebhookSecret  string
 	GitHubIssueIngester  GitHubIssueIngester
 	RegistrySnapshot     registry.Snapshot
@@ -57,10 +58,11 @@ const operationalProbeCacheMaxStaleAge = 5 * time.Minute
 const operationalProbeRefreshTimeout = 10 * time.Second
 
 type operationalProbeCache struct {
-	mu                sync.Mutex
-	readiness         cachedReadinessProbe
-	metrics           cachedMetricsProbe
-	metricsRefreshing bool
+	mu                  sync.Mutex
+	readiness           cachedReadinessProbe
+	metrics             cachedMetricsProbe
+	readinessRefreshing bool
+	metricsRefreshing   bool
 }
 
 type cachedReadinessProbe struct {
@@ -99,6 +101,25 @@ func (cache *operationalProbeCache) recentReadiness(now time.Time, maxAge time.D
 		return healthsvc.Report{}, 0, false
 	}
 	return cache.readiness.report, cache.readiness.statusCode, true
+}
+
+func (cache *operationalProbeCache) refreshReadinessOnce(refresh func()) {
+	cache.mu.Lock()
+	if cache.readinessRefreshing {
+		cache.mu.Unlock()
+		return
+	}
+	cache.readinessRefreshing = true
+	cache.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cache.mu.Lock()
+			cache.readinessRefreshing = false
+			cache.mu.Unlock()
+		}()
+		refresh()
+	}()
 }
 
 func (cache *operationalProbeCache) storeMetrics(cachedAt time.Time, snapshot metricsvc.Snapshot) {
@@ -246,19 +267,29 @@ func NewOperationalHandler(deps Dependencies) http.Handler {
 	mux.HandleFunc("/health", healthHandler)
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/readyz", func(writer http.ResponseWriter, request *http.Request) {
-		if cachedReport, statusCode, ok := probeCache.recentReadiness(now(), operationalProbeCacheFreshAge); ok {
+		if cachedReport, statusCode, ok := probeCache.recentReadiness(now(), operationalProbeCacheFreshAge); ok && statusCode == http.StatusOK {
 			writer.Header().Set("X-Odin-Health-Source", "cache")
 			writeJSON(writer, statusCode, cachedReport)
 			return
 		}
+		if cachedReport, statusCode, ok := probeCache.recentReadiness(now(), operationalProbeCacheMaxStaleAge); ok && statusCode == http.StatusOK {
+			probeCache.refreshReadinessOnce(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), operationalProbeRefreshTimeout)
+				defer cancel()
+				report, ready, err := deps.Health.Readiness(ctx, deps.RegistryHealthy)
+				if err == nil {
+					probeCache.storeReadiness(now(), report, ready)
+				}
+			})
+			writer.Header().Set("X-Odin-Health-Source", "stale-cache")
+			writeJSON(writer, statusCode, cachedReport)
+			return
+		}
 
-		ctx, cancel := context.WithTimeout(request.Context(), 5*time.Second)
-		defer cancel()
-
-		report, ready, err := deps.Health.Readiness(ctx, deps.RegistryHealthy)
+		report, ready, err := deps.Health.Readiness(request.Context(), deps.RegistryHealthy)
 		if err != nil {
 			if cachedReport, statusCode, ok := probeCache.recentReadiness(now(), operationalProbeCacheMaxStaleAge); ok {
-				writer.Header().Set("X-Odin-Health-Source", "stale-cache")
+				writer.Header().Set("X-Odin-Health-Source", "cache")
 				writeJSON(writer, statusCode, cachedReport)
 				return
 			}

@@ -46,6 +46,21 @@ models:
     output_cost_per_million_tokens_usd: 0
     latency_tier: interactive
     risk_tier: plan_backed_general
+  - key: kimi-cli-latest
+    provider: moonshot
+    access: plan_backed_cli
+    adapter: kimi_cli_headless
+    capabilities: [judgment, code, frontend, backend, review, planning, tools]
+    supported_task_classes: [general, plan, build, frontend_build, backend_build, review, qa, research, test_writing, refactor, summarization, formatting]
+    supported_features: [headless_plan, tools, resume]
+    context_window_tokens: 262144
+    max_input_tokens: 200000
+    max_output_tokens: 40000
+    input_cost_per_million_tokens_usd: 0
+    output_cost_per_million_tokens_usd: 0
+    latency_tier: interactive
+    risk_tier: premium_judgment
+    allow_high_risk: true
   - key: gpt-5.4
     provider: openai
     access: api
@@ -128,7 +143,7 @@ models:
     access: broker
     adapter: openrouter_api
     capabilities: [code, frontend, backend]
-    supported_task_classes: [frontend_build, backend_build, provider_smoke]
+    supported_task_classes: [frontend_build, backend_build, provider_smoke, general]
     supported_features: [cost_estimate, broker_routing, tools]
     context_window_tokens: 128000
     max_input_tokens: 96000

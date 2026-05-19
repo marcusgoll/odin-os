@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -68,6 +69,14 @@ type TokenUsage struct {
 }
 
 func New() contract.Executor {
+	endpoint := strings.TrimSpace(os.Getenv("OPENROUTER_API_ENDPOINT"))
+	apiKey := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+	if endpoint != "" && apiKey != "" {
+		return NewWithTransport(LiveTransport{
+			Endpoint: endpoint,
+			APIKey:   apiKey,
+		})
+	}
 	return NewWithTransport(FixtureTransport{})
 }
 
@@ -90,6 +99,13 @@ func (executor Executor) Health(context.Context) (contract.HealthReport, error) 
 	now := executor.now
 	if now == nil {
 		now = time.Now
+	}
+	if _, ok := executor.transport.(LiveTransport); ok {
+		return contract.HealthReport{
+			Status:    contract.HealthStatusHealthy,
+			Details:   "openrouter_live_transport_configured",
+			CheckedAt: now().UTC(),
+		}, nil
 	}
 	return contract.HealthReport{
 		Status:    contract.HealthStatusHealthy,
@@ -133,8 +149,12 @@ func (executor Executor) RunTask(ctx context.Context, spec contract.TaskSpec) (c
 	}
 	metadata["provider_key"] = providerKey
 	metadata["provider_model_id"] = request.Model
-	metadata["network_access"] = "false"
-	metadata["fixture_transport"] = "true"
+	if _, ok := executor.transport.(LiveTransport); ok {
+		metadata["network_access"] = "true"
+	} else {
+		metadata["network_access"] = "false"
+		metadata["fixture_transport"] = "true"
+	}
 	metadata["redaction"] = "applied"
 	return contract.ExecutionResult{
 		Handle: contract.TaskHandle{
