@@ -168,6 +168,13 @@ const (
 	EventMobileIntakeCreated                Type = "mobile.intake_created"
 	EventMobileApprovalResolved             Type = "mobile.approval_resolved"
 	EventMobilePushSubscriptionRevoked      Type = "mobile.push_subscription_revoked"
+	EventFactoryRunCreated                  Type = "factory.run_created"
+	EventFactoryRunAdmitted                 Type = "factory.run_admitted"
+	EventFactoryRunBlocked                  Type = "factory.run_blocked"
+	EventFactoryRunRequeued                 Type = "factory.run_requeued"
+	EventFactoryRunClosed                   Type = "factory.run_closed"
+	EventFactoryRunFailed                   Type = "factory.run_failed"
+	EventFactoryReconcilerHeal              Type = "factory.reconciler_heal"
 )
 
 const (
