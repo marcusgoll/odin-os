@@ -2577,13 +2577,16 @@ func (service Service) admitDispatchedTask(ctx context.Context, task sqlite.Task
 }
 
 func (service Service) prepareRun(ctx context.Context, task sqlite.Task, executorKey string, attempt int) (sqlite.Run, error) {
-	run, err := service.Store.StartRun(ctx, sqlite.StartRunParams{
-		TaskID:     task.ID,
-		Executor:   executorKey,
-		Attempt:    attempt,
-		Status:     "preparing",
-		TaskStatus: "preparing",
-	})
+	params := sqlite.StartRunParams{
+		TaskID:   task.ID,
+		Executor: executorKey,
+		Attempt:  attempt,
+		Status:   "preparing",
+	}
+	if !service.isTeamTask(ctx, task.ID) {
+		params.TaskStatus = "preparing"
+	}
+	run, err := service.Store.StartRun(ctx, params)
 	if err != nil {
 		return sqlite.Run{}, err
 	}
@@ -2710,6 +2713,10 @@ func applySandboxMetadata(metadata map[string]string, sandboxMetadata map[string
 }
 
 func (service Service) finalizeOutcome(ctx context.Context, task sqlite.Task, run sqlite.Run, admission admissionDecision, result contract.ExecutionResult, execErr error) error {
+	if service.isTeamTask(ctx, task.ID) {
+		return service.finalizeTeamRun(ctx, task, run, admission, result, execErr)
+	}
+
 	if admission.Outcome != "" && admission.Outcome != admissionDispatchable {
 		switch admission.Outcome {
 		case admissionFailed:
@@ -2823,6 +2830,37 @@ func (service Service) finalizeOutcome(ctx context.Context, task sqlite.Task, ru
 		return service.recordTaskRecoveryRecommendation(ctx, updatedTask)
 	}
 	return nil
+}
+
+func (service Service) isTeamTask(ctx context.Context, taskID int64) bool {
+	_, err := service.Store.GetTeamTask(ctx, taskID)
+	return err == nil
+}
+
+func (service Service) finalizeTeamRun(ctx context.Context, task sqlite.Task, run sqlite.Run, admission admissionDecision, result contract.ExecutionResult, execErr error) error {
+	var runStatus, summary, artifactsJSON string
+
+	if admission.Outcome != "" && admission.Outcome != admissionDispatchable {
+		runStatus = "failed"
+		summary = admission.LastError
+		artifactsJSON = service.failureAnalysisArtifact(task, "dispatch", admission.LastError, task.RetryCount, admission.FailureCode)
+	} else if execErr != nil {
+		runStatus = "failed"
+		summary = execErr.Error()
+		artifactsJSON = service.failureAnalysisArtifact(task, "codex_run", execErr.Error(), task.RetryCount, failureCodeForExecutionError(execErr, result))
+	} else {
+		runStatus = result.Status
+		if runStatus == "" {
+			runStatus = "completed"
+		}
+		summary = result.Output
+		if runStatus != "completed" {
+			artifactsJSON = service.failureAnalysisArtifact(task, "codex_run", result.Output, task.RetryCount, failureCodeFromResult(result))
+		}
+	}
+
+	_, err := service.Store.FinishRunOnly(ctx, run.ID, runStatus, summary, artifactsJSON)
+	return err
 }
 
 func (service Service) recordTaskRecoveryRecommendation(ctx context.Context, task sqlite.Task) error {

@@ -10,9 +10,7 @@ import (
 )
 
 func TestRunTaskConstructsFixtureRequestAndRedactsProof(t *testing.T) {
-	t.Setenv("OPENROUTER_API_KEY", "sk-env-secret")
-
-	executor := New()
+	executor := NewWithTransport(FixtureTransport{})
 	result, err := executor.RunTask(context.Background(), contract.TaskSpec{
 		ID:        "task-1",
 		Kind:      contract.TaskKindBuild,

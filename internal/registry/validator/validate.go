@@ -404,7 +404,11 @@ func sourceRepoRoot(source registry.SourceFile) (string, error) {
 	for range steps {
 		root = filepath.Dir(root)
 	}
-	return root, nil
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	return resolvedRoot, nil
 }
 
 func validateResolvedSkillHandlerPath(repoRoot string, resolvedPath string) error {

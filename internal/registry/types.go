@@ -125,6 +125,7 @@ type Frontmatter struct {
 	Scopes             []string          `yaml:"scopes"`
 	Tools              []string          `yaml:"tools"`
 	Delegation         DelegationProfile `yaml:"delegation"`
+	Team               TeamProfile       `yaml:"team"`
 	Strictness         string            `yaml:"strictness"`
 	AppliesTo          []string          `yaml:"applies_to"`
 	LegacyInputSchema  map[string]any    `yaml:"input_schema"`
@@ -174,6 +175,22 @@ type DelegationChildProfile struct {
 	RequestedMemoryScopes []string `yaml:"requested_memory_scopes"`
 }
 
+type TeamMemberProfile struct {
+	Role         string   `yaml:"role"`
+	Executor     string   `yaml:"executor"`
+	SkillKey     string   `yaml:"skill_key"`
+	ModelRef     string   `yaml:"model_ref"`
+	Tools        []string `yaml:"tools"`
+	MemoryScopes []string `yaml:"memory_scopes"`
+}
+
+type TeamProfile struct {
+	Enabled           bool                `yaml:"enabled"`
+	ConvergencePolicy string              `yaml:"convergence_policy"`
+	MaxTurns          int                 `yaml:"max_turns"`
+	Members           []TeamMemberProfile `yaml:"members"`
+}
+
 type DiagnosticSeverity string
 
 const SeverityError DiagnosticSeverity = "error"
@@ -210,6 +227,7 @@ type Item struct {
 	Scopes             []string
 	Tools              []string
 	Delegation         DelegationProfile
+	Team               TeamProfile
 	Strictness         string
 	AppliesTo          []string
 	LegacyInputSchema  map[string]any

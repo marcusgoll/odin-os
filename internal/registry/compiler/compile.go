@@ -88,6 +88,17 @@ func cloneDelegationProfile(profile registry.DelegationProfile) registry.Delegat
 	return cloned
 }
 
+func cloneTeamProfile(profile registry.TeamProfile) registry.TeamProfile {
+	cloned := profile
+	cloned.Members = make([]registry.TeamMemberProfile, len(profile.Members))
+	for i, m := range profile.Members {
+		cloned.Members[i] = m
+		cloned.Members[i].Tools = append([]string(nil), m.Tools...)
+		cloned.Members[i].MemoryScopes = append([]string(nil), m.MemoryScopes...)
+	}
+	return cloned
+}
+
 func compileItem(document registry.ParsedDocument) registry.Item {
 	frontmatter := document.Frontmatter
 	name := strings.TrimSpace(frontmatter.Name)
@@ -178,6 +189,7 @@ func compileItem(document registry.ParsedDocument) registry.Item {
 		Scopes:             scopes,
 		Tools:              append([]string(nil), frontmatter.Tools...),
 		Delegation:         cloneDelegationProfile(frontmatter.Delegation),
+		Team:               cloneTeamProfile(frontmatter.Team),
 		Strictness:         frontmatter.Strictness,
 		AppliesTo:          append([]string(nil), frontmatter.AppliesTo...),
 		LegacyInputSchema:  cloneAnyMap(frontmatter.LegacyInputSchema),

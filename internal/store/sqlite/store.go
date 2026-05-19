@@ -11727,3 +11727,115 @@ func normalizeCreateMemoryEntryParams(params CreateMemoryEntryParams) (CreateMem
 
 	return params, nil
 }
+
+func (store *Store) CreateTaskMessage(ctx context.Context, params CreateTaskMessageParams) (TaskMessage, error) {
+	now := store.now()
+	payload := strings.TrimSpace(params.Payload)
+	if payload == "" {
+		payload = "{}"
+	}
+	result, err := store.db.ExecContext(ctx,
+		`INSERT INTO task_messages (task_id, from_run_id, to_run_id, message_type, payload, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		params.TaskID, nullInt64(params.FromRunID), nullInt64(params.ToRunID),
+		strings.TrimSpace(params.MessageType), payload, formatTime(now))
+	if err != nil {
+		return TaskMessage{}, err
+	}
+	id, _ := result.LastInsertId()
+	return TaskMessage{ID: id, TaskID: params.TaskID, FromRunID: params.FromRunID,
+		ToRunID: params.ToRunID, MessageType: params.MessageType, Payload: payload,
+		CreatedAt: now}, nil
+}
+
+func (store *Store) ListTaskMessages(ctx context.Context, params ListTaskMessagesParams) ([]TaskMessage, error) {
+	rows, err := store.db.QueryContext(ctx,
+		`SELECT id, task_id, from_run_id, to_run_id, message_type, payload, created_at
+		 FROM task_messages WHERE task_id = ? ORDER BY created_at ASC, id ASC`, params.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var messages []TaskMessage
+	for rows.Next() {
+		var msg TaskMessage
+		var fromRunID, toRunID sql.NullInt64
+		var createdAt string
+		if err := rows.Scan(&msg.ID, &msg.TaskID, &fromRunID, &toRunID, &msg.MessageType, &msg.Payload, &createdAt); err != nil {
+			return nil, err
+		}
+		if fromRunID.Valid {
+			msg.FromRunID = &fromRunID.Int64
+		}
+		if toRunID.Valid {
+			msg.ToRunID = &toRunID.Int64
+		}
+		msg.CreatedAt, _ = parseTime(createdAt)
+		messages = append(messages, msg)
+	}
+	return messages, rows.Err()
+}
+
+func (store *Store) CreateTeamTask(ctx context.Context, params CreateTeamTaskParams) (TeamTask, error) {
+	now := store.now()
+	policy := strings.TrimSpace(params.ConvergencePolicy)
+	if policy == "" {
+		policy = "consensus_required"
+	}
+	_, err := store.db.ExecContext(ctx,
+		`INSERT INTO team_tasks (task_id, convergence_policy, created_at) VALUES (?, ?, ?)`,
+		params.TaskID, policy, formatTime(now))
+	if err != nil {
+		return TeamTask{}, err
+	}
+	return TeamTask{TaskID: params.TaskID, ConvergencePolicy: policy, CreatedAt: now}, nil
+}
+
+func (store *Store) GetTeamTask(ctx context.Context, taskID int64) (TeamTask, error) {
+	row := store.db.QueryRowContext(ctx,
+		`SELECT task_id, convergence_policy, created_at FROM team_tasks WHERE task_id = ?`, taskID)
+	var tt TeamTask
+	var createdAt string
+	if err := row.Scan(&tt.TaskID, &tt.ConvergencePolicy, &createdAt); err != nil {
+		return TeamTask{}, err
+	}
+	tt.CreatedAt, _ = parseTime(createdAt)
+	return tt, nil
+}
+
+func (store *Store) UpdateTeamTaskConvergencePolicy(ctx context.Context, taskID int64, policy string) error {
+	_, err := store.db.ExecContext(ctx,
+		`UPDATE team_tasks SET convergence_policy = ? WHERE task_id = ?`,
+		strings.TrimSpace(policy), taskID)
+	return err
+}
+
+func (store *Store) FinishRunOnly(ctx context.Context, runID int64, runStatus string, summary string, artifactsJSON string) (Run, error) {
+	now := store.now()
+	var run Run
+	err := store.withTx(ctx, func(tx *sql.Tx) error {
+		currentRun, err := store.getRunTx(ctx, tx, runID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE runs
+			SET status = ?, finished_at = ?, summary = ?, terminal_reason = ?, artifacts_json = ?
+			WHERE id = ?
+		`, runStatus, formatTime(now), summary, "", normalizeArtifactsJSON(artifactsJSON), runID); err != nil {
+			return err
+		}
+		if err := releaseActiveWorktreeLeaseByTaskRunTx(ctx, tx, currentRun.TaskID, currentRun.ID, now); err != nil {
+			return err
+		}
+		run = currentRun
+		run.Status = runStatus
+		run.FinishedAt = &now
+		run.Summary = summary
+		run.TerminalReason = ""
+		run.ArtifactsJSON = normalizeArtifactsJSON(artifactsJSON)
+		return nil
+	})
+	return run, err
+}

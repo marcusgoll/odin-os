@@ -19,6 +19,7 @@ import (
 
 	"odin-os/internal/app/bootstrap"
 	clioverview "odin-os/internal/cli/overview"
+	"odin-os/internal/cli/scope"
 	"odin-os/internal/core/capabilities"
 	"odin-os/internal/core/initiatives"
 	"odin-os/internal/executors/openrouter_api"
@@ -762,13 +763,13 @@ func TestRunOverviewTextUsesCanonicalBoard(t *testing.T) {
 func TestRunTUIOnceInvokesRunner(t *testing.T) {
 	root := testRepoRoot(t)
 
-	original := runTUI
+	original := runTUIWithApp
 	t.Cleanup(func() {
-		runTUI = original
+		runTUIWithApp = original
 	})
 
 	called := false
-	runTUI = func(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+	runTUIWithApp = func(ctx context.Context, app bootstrap.App, resolved scope.Resolution, args []string, stdout io.Writer) error {
 		called = true
 		if len(args) != 1 || args[0] != "--once" {
 			t.Fatalf("tui args = %v, want [--once]", args)
@@ -806,40 +807,20 @@ func TestRunTUIMissingPrometheusStillRendersOverviewPanels(t *testing.T) {
 		t.Fatalf("stdout = %q, must not report healthy when Prometheus is missing", stdout.String())
 	}
 	for _, want := range []string{
-		"│ NAME          Default Workspace",
-		"│ HEALTH        UNKNOWN",
-		"│ SCORE         unknown",
-		"│ TELEMETRY     unavailable",
-		"┌─ AGENTS RUNNING ",
-		"┌─ CURRENT GOALS ",
-		"┌─ SCHEDULES + ROUTINES ",
-		"┌─ PROJECT PRS + CI ",
-		"┌─ APPROVALS WAITING ",
-		"┌─ RECENT LOGS ",
-		"unavailable: unavailable telemetry",
+		"workspace:default",
+		"degraded",
+		"Attention",
+		"Work Items",
+		"Initiatives",
+		"odin-core",
+		"Odin Core",
+		"Companions",
+		"Review Queue:",
+		"System:",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}
-	}
-}
-
-func TestParseTUITmuxAgentRowsReportsOdinSessions(t *testing.T) {
-	rows := parseTUITmuxAgentRows(strings.Join([]string{
-		"system-shell|0|bash|/tmp",
-		"odin-worker-4|0|codex|/home/orchestrator/odin-os",
-		"odin-qa-lead-1|1|bash|/home/orchestrator",
-		"odin-worker-4|0|vim|/home/orchestrator/odin-os",
-	}, "\n"), 2)
-
-	if len(rows) != 2 {
-		t.Fatalf("rows = %+v, want 2 Odin tmux sessions", rows)
-	}
-	if rows[0].Name != "odin-qa-lead-1" || rows[0].Status != "attached" || rows[0].Project != "orchestrator" || !strings.Contains(rows[0].Task, "role=qa-lead-1") || !strings.Contains(rows[0].Task, "command=bash") {
-		t.Fatalf("rows[0] = %+v, want attached qa lead session details", rows[0])
-	}
-	if rows[1].Name != "odin-worker-4" || rows[1].Status != "detached" || rows[1].Project != "odin-os" || !strings.Contains(rows[1].Task, "role=worker-4") || !strings.Contains(rows[1].Task, "command=codex") {
-		t.Fatalf("rows[1] = %+v, want detached worker session details", rows[1])
 	}
 }
 
@@ -983,26 +964,18 @@ func TestRunTUIOnceIncludesStoreBackedVisualPanels(t *testing.T) {
 		t.Fatalf("Run(tui --once) error = %v", err)
 	}
 	for _, want := range []string{
-		"│ NAME          Default Workspace",
-		"┌─ INBOX / OUTBOX ",
-		"IN intake#",
-		"status=received source=mobile/share",
-		"Review captur",
-		"OUT artifact#",
-		"status=completed source=pull_request",
-		"Opened PR 42",
-		"┌─ CURRENT GOALS ",
-		"Ship visual TUI",
-		"┌─ SCHEDULES + ROUTINES ",
-		"schedule=daily-proof",
-		"project=odin-core status=enabled",
-		"work_status=failed detail=test failure",
-		"review=odin review show failed-work:",
-		"retry=odin review act failed-work:",
-		"┌─ PROJECT PRS + CI ",
-		"odin-core acme/odin-os#42 state=open ci=not_wired title=Visual TUI",
-		"┌─ APPROVALS WAITING ",
-		"┌─ RECENT LOGS ",
+		"workspace:default",
+		"degraded",
+		"Attention",
+		"FAILED",
+		"automation-daily-proof",
+		"Work Items",
+		"visual-tui-run",
+		"Open visual TUI PR",
+		"Initiatives",
+		"odin-core",
+		"Odin Core",
+		"Companions",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)

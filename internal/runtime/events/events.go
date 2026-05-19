@@ -49,6 +49,7 @@ const (
 	EventTaskRecoveryRecommended            Type = "task.recovery_recommended"
 	EventTaskStatusChanged                  Type = "task.status_changed"
 	EventTaskQueueStateChanged              Type = "task.queue_state_changed"
+	EventTaskMessageCreated                 Type = "task_message.created"
 	EventRunStarted                         Type = "run.started"
 	EventRunStatusChanged                   Type = "run.status_changed"
 	EventRunExecutionClaimed                Type = "run.execution_claimed"
