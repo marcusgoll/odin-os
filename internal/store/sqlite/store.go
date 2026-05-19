@@ -12152,7 +12152,8 @@ func (store *Store) ListTaskBlockers(ctx context.Context, params ListTaskBlocker
 	for rows.Next() {
 		var blocker TaskBlocker
 		var authorCompanionID, resolvedByCompanionID sql.NullInt64
-		var createdAt, resolvedAt string
+		var createdAt string
+		var resolvedAt sql.NullString
 		if err := rows.Scan(&blocker.ID, &blocker.TaskID, &authorCompanionID, &blocker.Summary, &blocker.Details, &blocker.Status, &createdAt, &resolvedAt, &resolvedByCompanionID); err != nil {
 			return nil, err
 		}
@@ -12163,8 +12164,8 @@ func (store *Store) ListTaskBlockers(ctx context.Context, params ListTaskBlocker
 			blocker.ResolvedByCompanionID = &resolvedByCompanionID.Int64
 		}
 		blocker.CreatedAt, _ = parseTime(createdAt)
-		if resolvedAt != "" {
-			if t, err := parseTime(resolvedAt); err == nil {
+		if resolvedAt.Valid && resolvedAt.String != "" {
+			if t, err := parseTime(resolvedAt.String); err == nil {
 				blocker.ResolvedAt = &t
 			}
 		}
