@@ -3,6 +3,7 @@ package approvals
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,14 +11,16 @@ import (
 
 	"odin-os/internal/adapters/web"
 	"odin-os/internal/runtime/checkpoints"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 	"odin-os/internal/tools/invocation"
 )
 
 type Service struct {
-	Store       *sqlite.Store
-	Checkpoints checkpoints.Service
-	Invocation  invocation.Service
+	Store            *sqlite.Store
+	Checkpoints      checkpoints.Service
+	Invocation       invocation.Service
+	SnapshotRecorder *snapshots.Recorder
 }
 
 type ResolverSupport string
@@ -160,6 +163,10 @@ func (service Service) Resolve(ctx context.Context, params ResolveParams) (Resol
 	})
 	if err != nil {
 		return ResolveResult{}, err
+	}
+
+	if service.SnapshotRecorder != nil && service.SnapshotRecorder.Store != nil {
+		_ = service.recordApprovalSnapshot(ctx, approval, detail.Task, action)
 	}
 
 	result := ResolveResult{
@@ -515,6 +522,47 @@ func (service Service) nextRunAttempt(ctx context.Context, taskID int64) (int, e
 		return 0, err
 	}
 	return attempt, nil
+}
+
+func (service Service) recordApprovalSnapshot(ctx context.Context, approval sqlite.Approval, task sqlite.Task, action string) error {
+	var workspaceID int64
+	if task.WorkspaceID != nil {
+		workspaceID = *task.WorkspaceID
+	}
+	scope := "workspace"
+	scopeKey := ""
+	if task.Scope != "" {
+		scopeKey = task.Scope
+	}
+	stateJSON, _ := json.Marshal(map[string]any{
+		"approval_id":   approval.ID,
+		"task_id":       task.ID,
+		"task_key":      task.Key,
+		"task_status":   task.Status,
+		"action":        action,
+		"status":        approval.Status,
+		"decision_by":   approval.DecisionBy,
+		"reason":        approval.Reason,
+	})
+	_, err := service.SnapshotRecorder.Record(ctx, snapshots.CreateParams{
+		WorkspaceID: workspaceID,
+		Scope:       scope,
+		ScopeKey:    scopeKey,
+		ObjectType:  "approval",
+		ObjectID:    approval.ID,
+		ObjectKey:   fmt.Sprintf("approval-%d", approval.ID),
+		Kind:        "automatic",
+		TriggeredBy: approval.DecisionBy,
+		Summary:     fmt.Sprintf("Approval %d %s for task %s", approval.ID, approval.Status, task.Key),
+		StateJSON:   string(stateJSON),
+		Decision: &snapshots.DecisionInput{
+			DecisionType: "approval_resolution",
+			Outcome:      approval.Status,
+			Reasoning:    approval.Reason,
+			Actor:        approval.DecisionBy,
+		},
+	})
+	return err
 }
 
 func FormatReceipt(result ResolveResult) (Receipt, error) {

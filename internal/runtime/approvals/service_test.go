@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"odin-os/internal/adapters/web"
 	"odin-os/internal/core/projects"
 	"odin-os/internal/runtime/checkpoints"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/runtime/transfers"
 	"odin-os/internal/store/sqlite"
 	"odin-os/internal/tools/invocation"
@@ -991,4 +993,65 @@ func writeApprovalDriver(t *testing.T, content string) string {
 		t.Fatalf("Chmod(driver) error = %v", err)
 	}
 	return path
+}
+
+func TestResolveRecordsSnapshotWhenRecorderConfigured(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openApprovalTestStore(t)
+	fixture := seedPendingApproval(t, ctx, store)
+
+	// Assign workspace so snapshot FK succeeds
+	ws, err := store.CreateWorkspace(ctx, sqlite.CreateWorkspaceParams{
+		Key:  fmt.Sprintf("ws-%d", time.Now().UnixNano()),
+		Name: "Test Workspace",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace() error = %v", err)
+	}
+	_, err = store.AssignTaskWorkspace(ctx, fixture.Task.ID, ws.ID)
+	if err != nil {
+		t.Fatalf("AssignTaskWorkspace() error = %v", err)
+	}
+	fixture.Task, err = store.GetTask(ctx, fixture.Task.ID)
+	if err != nil {
+		t.Fatalf("GetTask() error = %v", err)
+	}
+
+	// Block the task and set it up as task-backed approval
+	_, err = store.BlockTask(ctx, sqlite.BlockTaskParams{
+		TaskID: fixture.Task.ID,
+		Reason: "approval_required",
+	})
+	if err != nil {
+		t.Fatalf("BlockTask() error = %v", err)
+	}
+
+	recorder := &snapshots.Recorder{Store: store}
+	service := Service{Store: store, SnapshotRecorder: recorder}
+	result, err := service.Resolve(ctx, ResolveParams{
+		ApprovalID: fixture.Approval.ID,
+		Action:     "approve",
+		DecisionBy: "operator",
+		Reason:     "looks good",
+	})
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if result.Approval.Status != "approved" {
+		t.Fatalf("approval status = %q, want approved", result.Approval.Status)
+	}
+
+	// Verify snapshot was recorded
+	snaps, err := store.ListSnapshots(ctx, sqlite.ListSnapshotsParams{ObjectType: "approval", ObjectID: fixture.Approval.ID})
+	if err != nil {
+		t.Fatalf("ListSnapshots() error = %v", err)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots count = %d, want 1", len(snaps))
+	}
+	if snaps[0].Kind != "automatic" {
+		t.Fatalf("snapshot kind = %q, want automatic", snaps[0].Kind)
+	}
 }

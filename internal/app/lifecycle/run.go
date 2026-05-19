@@ -64,6 +64,7 @@ import (
 	"odin-os/internal/runtime/reviewqueue"
 	"odin-os/internal/runtime/runs"
 	"odin-os/internal/runtime/socialcopilot"
+	"odin-os/internal/runtime/snapshots"
 	runtimestate "odin-os/internal/runtime/state"
 	"odin-os/internal/runtime/supervision"
 	"odin-os/internal/runtime/triggers"
@@ -1510,7 +1511,7 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 			command = parsed
 		}
 		action := approvalResolveAction(command.Decision)
-		result, err := approvalsvc.Service{Store: app.Store}.Resolve(ctx, approvalsvc.ResolveParams{
+		result, err := approvalsvc.Service{Store: app.Store, SnapshotRecorder: &snapshots.Recorder{Store: app.Store}}.Resolve(ctx, approvalsvc.ResolveParams{
 			ApprovalID: command.ApprovalID,
 			Action:     action,
 			DecisionBy: command.By,

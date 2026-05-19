@@ -2,12 +2,15 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
 	"odin-os/internal/app/bootstrap"
 	commands "odin-os/internal/cli/commands"
+	"odin-os/internal/core/workspaces"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 )
 
@@ -112,6 +115,47 @@ func runPullRequestReview(ctx context.Context, app bootstrap.App, handoffID int6
 		if err != nil {
 			return err
 		}
+
+		recorder := snapshots.Recorder{Store: app.Store}
+		var workspaceID int64
+		var scopeKey string
+		if handoff.ProjectID > 0 {
+			project, err := app.Store.GetProject(ctx, handoff.ProjectID)
+			if err == nil {
+				scopeKey = project.Key
+			}
+		}
+		ws, err := workspaces.Service{Store: app.Store}.BootstrapDefaultWorkspace(ctx)
+		if err == nil {
+			workspaceID = ws.ID
+		}
+		stateJSON, _ := json.Marshal(map[string]any{
+			"handoff_id":  handoff.ID,
+			"provider":    handoff.Provider,
+			"repo":        handoff.Repo,
+			"number":      handoff.Number,
+			"title":       handoff.Title,
+			"review_state": status,
+			"action":      action,
+		})
+		_, _ = recorder.Record(ctx, snapshots.CreateParams{
+			WorkspaceID: workspaceID,
+			Scope:       "project",
+			ScopeKey:    scopeKey,
+			ObjectType:  "pull_request",
+			ObjectID:    handoff.ID,
+			ObjectKey:   fmt.Sprintf("pull-request-%d", handoff.ID),
+			Kind:        "automatic",
+			TriggeredBy: "operator",
+			Summary:     fmt.Sprintf("PR handoff %d (%s/%s#%d) %s", handoff.ID, handoff.Provider, handoff.Repo, handoff.Number, status),
+			StateJSON:   string(stateJSON),
+			Decision: &snapshots.DecisionInput{
+				DecisionType: "pull_request_review",
+				Outcome:      status,
+				Reasoning:    action,
+				Actor:        "operator",
+			},
+		})
 	}
 
 	view := struct {
