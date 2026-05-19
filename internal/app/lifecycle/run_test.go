@@ -433,12 +433,10 @@ func TestRunFactoryAbortAndRetry(t *testing.T) {
 		t.Fatalf("sqlite.Open() error = %v", err)
 	}
 	defer store.Close()
-	run, _ := store.CreateFactoryRun(context.Background(), sqlite.CreateFactoryRunParams{
-		WorkItemID:   start.WorkItem.ID,
-		LaneType:     "generic",
-		CurrentStage: "queued",
-		Status:       "queued",
-	})
+	run, err := store.GetFactoryRunByWorkItem(context.Background(), start.WorkItem.ID)
+	if err != nil {
+		t.Fatalf("GetFactoryRunByWorkItem() error = %v", err)
+	}
 
 	var abortStdout bytes.Buffer
 	if err := Run(context.Background(), root, []string{"factory", "abort", strconv.FormatInt(run.ID, 10)}, strings.NewReader(""), &abortStdout); err != nil {

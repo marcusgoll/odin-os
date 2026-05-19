@@ -10,19 +10,21 @@ import (
 	"odin-os/internal/core/workitems"
 	"odin-os/internal/executors/contract"
 	executorrouter "odin-os/internal/executors/router"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 	"odin-os/internal/vcs/leases"
 )
 
 type Service struct {
-	Store          *sqlite.Store
-	Registry       projects.Registry
-	Executors      map[string]contract.Executor
-	ExecutorConfig executorrouter.Config
-	ModelRegistry  executorrouter.ModelRegistry
-	Governance     projects.Service
-	WorkItems      workitems.Service
-	Leases         leases.Preparer
+	Store            *sqlite.Store
+	Registry         projects.Registry
+	Executors        map[string]contract.Executor
+	ExecutorConfig   executorrouter.Config
+	ModelRegistry    executorrouter.ModelRegistry
+	Governance       projects.Service
+	WorkItems        workitems.Service
+	Leases           leases.Preparer
+	SnapshotRecorder *snapshots.Recorder
 }
 
 func (service Service) ExecuteNextQueued(ctx context.Context) error {
@@ -198,6 +200,9 @@ func (service Service) governanceService() projects.Service {
 func (service Service) workItemService() workitems.Service {
 	if service.WorkItems.Store == nil {
 		service.WorkItems.Store = service.Store
+	}
+	if service.WorkItems.SnapshotRecorder == nil && service.SnapshotRecorder != nil {
+		service.WorkItems.SnapshotRecorder = service.SnapshotRecorder
 	}
 	return service.WorkItems
 }

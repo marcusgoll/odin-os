@@ -8,6 +8,7 @@ import (
 
 	"odin-os/internal/core/initiatives"
 	"odin-os/internal/core/workspaces"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 )
 
@@ -661,7 +662,6 @@ func mustQueueWorkItemTask(t *testing.T, ctx context.Context, service Service, p
 	return task
 }
 
-
 func TestQueueDelegatedChildCopiesAcceptanceCriteria(t *testing.T) {
 	t.Parallel()
 
@@ -769,5 +769,42 @@ func TestQueueDelegatedChildFallsBackToParentAcceptanceCriteria(t *testing.T) {
 
 	if len(child.AcceptanceCriteria) != 2 || child.AcceptanceCriteria[0] != "parent-criterion-1" || child.AcceptanceCriteria[1] != "parent-criterion-2" {
 		t.Fatalf("child.AcceptanceCriteria = %v, want [parent-criterion-1 parent-criterion-2]", child.AcceptanceCriteria)
+	}
+}
+
+func TestCompleteRecordsSnapshotWhenRecorderConfigured(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openWorkItemServiceStore(t)
+	defer store.Close()
+
+	workspaceID, projectID, initiativeID, companionID := seedWorkItemLinks(t, ctx, store)
+	recorder := &snapshots.Recorder{Store: store}
+	service := Service{Store: store, SnapshotRecorder: recorder}
+
+	task := mustQueueWorkItemTask(t, ctx, service, projectID, workspaceID, initiativeID, companionID, "complete-snap-task")
+	_, err := service.Start(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+
+	completed, err := service.Complete(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+	if completed.Status != "completed" {
+		t.Fatalf("task status = %q, want completed", completed.Status)
+	}
+
+	snaps, err := store.ListSnapshots(ctx, sqlite.ListSnapshotsParams{ObjectType: "work_item", ObjectID: task.ID})
+	if err != nil {
+		t.Fatalf("ListSnapshots() error = %v", err)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots count = %d, want 1", len(snaps))
+	}
+	if snaps[0].Kind != "automatic" {
+		t.Fatalf("snapshot kind = %q, want automatic", snaps[0].Kind)
 	}
 }

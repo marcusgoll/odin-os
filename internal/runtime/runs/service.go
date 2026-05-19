@@ -12,12 +12,14 @@ import (
 	"odin-os/internal/core/capabilities"
 	"odin-os/internal/executors/contract"
 	"odin-os/internal/runtime/projections"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 )
 
 type Service struct {
-	DB    *sql.DB
-	Store *sqlite.Store
+	DB               *sql.DB
+	Store            *sqlite.Store
+	SnapshotRecorder *snapshots.Recorder
 }
 
 type RunRecord struct {
@@ -565,7 +567,13 @@ func (service Service) Complete(ctx context.Context, runID int64, result contrac
 		ArtifactsJSON:          artifactsJSON,
 		AllowedCurrentStatuses: []string{"running"},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if service.SnapshotRecorder != nil && service.SnapshotRecorder.Store != nil {
+		_ = service.recordRunSnapshot(ctx, run, runStatus, summary, artifactsJSON)
+	}
+	return nil
 }
 
 func (service Service) Fail(ctx context.Context, runID int64, cause error) error {
@@ -599,6 +607,50 @@ func (service Service) Fail(ctx context.Context, runID int64, cause error) error
 		TerminalReason:         terminalReason,
 		ArtifactsJSON:          "[]",
 		AllowedCurrentStatuses: []string{"running"},
+	})
+	if err != nil {
+		return err
+	}
+	if service.SnapshotRecorder != nil && service.SnapshotRecorder.Store != nil {
+		_ = service.recordRunSnapshot(ctx, run, "failed", terminalReason, "[]")
+	}
+	return nil
+}
+
+func (service Service) recordRunSnapshot(ctx context.Context, run sqlite.Run, runStatus, summary, artifactsJSON string) error {
+	task, err := service.Store.GetTask(ctx, run.TaskID)
+	if err != nil {
+		return err
+	}
+	var workspaceID int64
+	if task.WorkspaceID != nil {
+		workspaceID = *task.WorkspaceID
+	}
+	scope := "workspace"
+	scopeKey := ""
+	if task.Scope != "" {
+		scopeKey = task.Scope
+	}
+	stateJSON, _ := json.Marshal(map[string]any{
+		"run_id":       run.ID,
+		"task_id":      task.ID,
+		"task_key":     task.Key,
+		"run_status":   runStatus,
+		"run_executor": run.Executor,
+		"attempt":      run.Attempt,
+		"artifacts":    artifactsJSON,
+	})
+	_, err = service.SnapshotRecorder.Record(ctx, snapshots.CreateParams{
+		WorkspaceID: workspaceID,
+		Scope:       scope,
+		ScopeKey:    scopeKey,
+		ObjectType:  "run_attempt",
+		ObjectID:    run.ID,
+		ObjectKey:   fmt.Sprintf("run-%d", run.ID),
+		Kind:        "automatic",
+		TriggeredBy: "system",
+		Summary:     fmt.Sprintf("Run %d for task %s finished with status %s", run.ID, task.Key, runStatus),
+		StateJSON:   string(stateJSON),
 	})
 	return err
 }

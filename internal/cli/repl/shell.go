@@ -331,6 +331,8 @@ func (shell *Shell) handleCommand(ctx context.Context, command commands.Command,
 		return shell.handleLogs(ctx, output)
 	case "doctor":
 		return shell.handleDoctor(ctx, command.Args, output)
+	case "snapshot":
+		return commands.RunSnapshot(ctx, shell.env.Store, command.Args, output)
 	case "self":
 		return shell.handleSelf(output)
 	case "exit", "quit":

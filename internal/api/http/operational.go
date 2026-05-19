@@ -441,6 +441,13 @@ func NewOperationalHandler(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /email-actions/{token}", func(writer http.ResponseWriter, request *http.Request) {
 		handleEmailActionApply(writer, request, deps, now)
 	})
+	mux.HandleFunc("POST /api/snapshots", handleSnapshotCreate(deps))
+	mux.HandleFunc("GET /api/snapshots/{snapshot_key}", handleSnapshotShow(deps))
+	mux.HandleFunc("GET /api/snapshots", handleSnapshotList(deps))
+	mux.HandleFunc("GET /api/snapshots/search", handleSnapshotSearch(deps))
+	mux.HandleFunc("GET /api/snapshots/feed", handleSnapshotFeed(deps))
+	mux.HandleFunc("POST /api/snapshots/{snapshot_key}/annotations", handleSnapshotAnnotate(deps))
+	mux.HandleFunc("POST /api/snapshots/{snapshot_key}/archive", handleSnapshotArchive(deps))
 	mux.HandleFunc("POST /kill-switch/on", func(writer http.ResponseWriter, request *http.Request) {
 		handleAdminAction(writer, request, deps, "kill_switch_on", func(ctx context.Context, admin AdminActions) error {
 			return admin.KillSwitchOn(ctx)

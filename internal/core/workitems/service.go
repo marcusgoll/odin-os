@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"odin-os/internal/core/workspaces"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 )
 
@@ -22,7 +23,8 @@ const (
 )
 
 type Service struct {
-	Store *sqlite.Store
+	Store            *sqlite.Store
+	SnapshotRecorder *snapshots.Recorder
 }
 
 type QueueFollowUpParams struct {
@@ -254,7 +256,44 @@ func (service Service) transitionStatus(ctx context.Context, taskID int64, statu
 		return sqlite.Task{}, err
 	}
 
+	if isTerminalStatus(status) && service.SnapshotRecorder != nil && service.SnapshotRecorder.Store != nil {
+		_ = service.recordWorkItemSnapshot(ctx, task)
+	}
+
 	return task, nil
+}
+
+func (service Service) recordWorkItemSnapshot(ctx context.Context, task sqlite.Task) error {
+	var workspaceID int64
+	if task.WorkspaceID != nil {
+		workspaceID = *task.WorkspaceID
+	}
+	scope := "workspace"
+	scopeKey := ""
+	if task.Scope != "" {
+		scopeKey = task.Scope
+	}
+	stateJSON, _ := json.Marshal(map[string]any{
+		"task_id":     task.ID,
+		"task_key":    task.Key,
+		"task_status": task.Status,
+		"task_title":  task.Title,
+		"project_id":  task.ProjectID,
+		"work_kind":   task.WorkKind,
+	})
+	_, err := service.SnapshotRecorder.Record(ctx, snapshots.CreateParams{
+		WorkspaceID: workspaceID,
+		Scope:       scope,
+		ScopeKey:    scopeKey,
+		ObjectType:  "work_item",
+		ObjectID:    task.ID,
+		ObjectKey:   task.Key,
+		Kind:        "automatic",
+		TriggeredBy: "system",
+		Summary:     fmt.Sprintf("Work item %s transitioned to %s", task.Key, task.Status),
+		StateJSON:   string(stateJSON),
+	})
+	return err
 }
 
 func toDomainWorkItem(task sqlite.Task) WorkItem {

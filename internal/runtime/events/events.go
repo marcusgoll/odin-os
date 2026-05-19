@@ -35,6 +35,7 @@ const (
 	StreamBrowserSession     StreamType = "browser_session"
 	StreamNotification       StreamType = "notification"
 	StreamMobileDevice       StreamType = "mobile_device"
+	StreamSnapshot           StreamType = "snapshot"
 )
 
 type Type string
@@ -175,6 +176,17 @@ const (
 	EventFactoryRunClosed                   Type = "factory.run_closed"
 	EventFactoryRunFailed                   Type = "factory.run_failed"
 	EventFactoryReconcilerHeal              Type = "factory.reconciler_heal"
+	EventAutopilotGoalCreated               Type = "autopilot.goal_created"
+	EventAutopilotPlanGenerated             Type = "autopilot.plan_generated"
+	EventAutopilotSecurityReviewApproved    Type = "autopilot.security_review_approved"
+	EventAutopilotSecurityReviewRejected    Type = "autopilot.security_review_rejected"
+	EventAutopilotChildrenDispatched        Type = "autopilot.children_dispatched"
+	EventAutopilotChildFailed               Type = "autopilot.child_failed"
+	EventAutopilotReplanTriggered           Type = "autopilot.replan_triggered"
+	EventAutopilotCompleted                 Type = "autopilot.completed"
+	EventAutopilotFailed                    Type = "autopilot.failed"
+	EventAutopilotAborted                   Type = "autopilot.aborted"
+	EventSnapshotCreated                    Type = "snapshot.created"
 )
 
 const (
@@ -250,6 +262,13 @@ type MobilePushSubscriptionRevokedPayload struct {
 	SubscriptionID int64  `json:"subscription_id"`
 	Actor          string `json:"actor"`
 	Reason         string `json:"reason,omitempty"`
+}
+
+type SnapshotCreatedPayload struct {
+	SnapshotKey string `json:"snapshot_key"`
+	ObjectType  string `json:"object_type"`
+	ObjectID    int64  `json:"object_id"`
+	Kind        string `json:"kind"`
 }
 
 type ProjectCreatedPayload struct {

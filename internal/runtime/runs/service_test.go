@@ -10,6 +10,7 @@ import (
 	"odin-os/internal/cli/scope"
 	"odin-os/internal/core/projects"
 	"odin-os/internal/executors/contract"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 )
 
@@ -600,4 +601,72 @@ projects:
 	}
 
 	return registry
+}
+
+func TestCompleteRecordsSnapshotWhenRecorderConfigured(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openRunStore(t)
+	defer store.Close()
+
+	project, err := store.CreateProject(ctx, sqlite.CreateProjectParams{
+		Key:           "alpha",
+		Name:          "Alpha",
+		Scope:         "project",
+		GitRoot:       "/tmp/alpha",
+		DefaultBranch: "main",
+		ManifestPath:  "config/projects.yaml",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject() error = %v", err)
+	}
+
+	ws, err := store.CreateWorkspace(ctx, sqlite.CreateWorkspaceParams{
+		Key:  "ws-1",
+		Name: "Test Workspace",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace() error = %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "run-snap-task",
+		Title:       "Run snap task",
+		Status:      "running",
+		Scope:       "project",
+		RequestedBy: "operator",
+		WorkspaceID: &ws.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+
+	run, err := store.StartRun(ctx, sqlite.StartRunParams{
+		TaskID:   task.ID,
+		Executor: "codex_headless",
+		Attempt:  1,
+		Status:   "running",
+	})
+	if err != nil {
+		t.Fatalf("StartRun() error = %v", err)
+	}
+
+	recorder := &snapshots.Recorder{Store: store}
+	service := Service{Store: store, SnapshotRecorder: recorder}
+	if err := service.Complete(ctx, run.ID, contract.ExecutionResult{Status: "completed", Output: "done"}); err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+
+	snaps, err := store.ListSnapshots(ctx, sqlite.ListSnapshotsParams{ObjectType: "run_attempt", ObjectID: run.ID})
+	if err != nil {
+		t.Fatalf("ListSnapshots() error = %v", err)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots count = %d, want 1", len(snaps))
+	}
+	if snaps[0].Kind != "automatic" {
+		t.Fatalf("snapshot kind = %q, want automatic", snaps[0].Kind)
+	}
 }

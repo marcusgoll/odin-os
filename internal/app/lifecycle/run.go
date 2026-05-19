@@ -46,10 +46,13 @@ import (
 	executorrouter "odin-os/internal/executors/router"
 	"odin-os/internal/registry"
 	approvalsvc "odin-os/internal/runtime/approvals"
+	"odin-os/internal/runtime/autopilot"
 	"odin-os/internal/runtime/checkpoints"
 	conversationsvc "odin-os/internal/runtime/conversation"
 	delegationsvc "odin-os/internal/runtime/delegations"
 	runtimeevents "odin-os/internal/runtime/events"
+	"odin-os/internal/runtime/factory"
+	factoryengine "odin-os/internal/runtime/factoryengine"
 	goalruntime "odin-os/internal/runtime/goals"
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
@@ -60,6 +63,7 @@ import (
 	"odin-os/internal/runtime/recovery"
 	"odin-os/internal/runtime/reviewqueue"
 	"odin-os/internal/runtime/runs"
+	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/runtime/socialcopilot"
 	runtimestate "odin-os/internal/runtime/state"
 	"odin-os/internal/runtime/supervision"
@@ -75,7 +79,7 @@ import (
 
 var errRuntimeNotReady = errors.New("runtime not ready")
 
-const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser task initiative companion profile followup trigger scheduler transition skills design e2e\n\nRun detail: odin runs show <id>"
+const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser task initiative companion profile followup trigger scheduler transition skills design autopilot e2e\n\nRun detail: odin runs show <id>"
 
 const schedulerUsage = "usage: odin scheduler tick [now=<RFC3339>] [recovery=<true|false>] [--dry-run|dry_run=<true|false>] [--json]"
 const capabilitiesUsage = "usage: odin capabilities list [--kind agent|skill|workflow|command|tool] [--scope <scope>] [--json]\n       odin capabilities show <id> [--version <version>] [--json]"
@@ -105,6 +109,7 @@ type serveLoopConfig struct {
 	taskInterval      time.Duration
 	schedulerInterval time.Duration
 	goalInterval      time.Duration
+	autopilotInterval time.Duration
 	selfHealInterval  time.Duration
 	leaseInterval     time.Duration
 	leaseStaleAfter   time.Duration
@@ -117,6 +122,7 @@ var defaultServeLoopConfig = serveLoopConfig{
 	taskInterval:      1 * time.Second,
 	schedulerInterval: 5 * time.Second,
 	goalInterval:      30 * time.Second,
+	autopilotInterval: 5 * time.Second,
 	selfHealInterval:  30 * time.Second,
 	leaseInterval:     30 * time.Second,
 	leaseStaleAfter:   5 * time.Minute,
@@ -137,6 +143,9 @@ func serveLoopConfigFromContext(ctx context.Context) serveLoopConfig {
 	}
 	if cfg.goalInterval <= 0 {
 		cfg.goalInterval = defaultServeLoopConfig.goalInterval
+	}
+	if cfg.autopilotInterval <= 0 {
+		cfg.autopilotInterval = defaultServeLoopConfig.autopilotInterval
 	}
 	if cfg.selfHealInterval <= 0 {
 		cfg.selfHealInterval = defaultServeLoopConfig.selfHealInterval
@@ -404,8 +413,236 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runRestore(ctx, appbackup.Service{RepoRoot: root, RuntimeRoot: cfg.RuntimeRoot}, args[1:], stdout)
 	case "verify-backup":
 		return runVerifyBackup(ctx, appbackup.Service{RepoRoot: root, RuntimeRoot: cfg.RuntimeRoot}, args[1:], stdout)
+	case "factory":
+		return runFactory(ctx, app, args[1:], stdout)
+	case "autopilot":
+		return runAutopilot(ctx, app, args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown command: %s", args[0])
+	}
+}
+
+func runAutopilot(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+	return commands.RunAutopilot(ctx, app.Store, args, stdout)
+}
+
+func runFactory(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+	if len(args) == 0 || isHelpArgs(args) {
+		_, err := fmt.Fprintln(stdout, commands.FactoryUsage)
+		return err
+	}
+	command, err := commands.ParseFactory(args)
+	if err != nil {
+		return err
+	}
+	service := factory.Service{
+		Store: app.Store,
+		Jobs: jobs.Service{
+			Store:              app.Store,
+			RuntimeRoot:        app.RuntimeRoot,
+			Registry:           app.Registry,
+			Executors:          app.Executors,
+			ExecutorConfig:     app.ExecutorConfig,
+			PromptRenderer:     app.PromptRenderer,
+			PromptTemplateName: app.PromptTemplateName,
+			Transitions:        projects.Service{Store: app.Store},
+			Leases: leases.Manager{
+				Store:        app.Store,
+				Git:          gitadapter.Adapter{},
+				WorktreeRoot: worktrees.DefaultRoot(),
+			},
+			Now: time.Now,
+			SkillInvocations: skillInvocationTaskRunner{
+				app:     app,
+				service: newSkillService(app, nil),
+			},
+		},
+	}
+	engine := factoryengine.NewService(app.Store, service)
+	switch command.Action {
+	case "start":
+		result, err := service.AdmitOperatorStart(ctx, factory.AdmitOperatorInput{
+			ProjectKey:  command.Project,
+			Title:       command.Title,
+			LaneType:    command.Lane,
+			RequestedBy: "operator",
+		})
+		if err != nil {
+			return err
+		}
+		view := newFactoryAdmissionView(result)
+		if command.JSON {
+			return commands.WriteJSON(stdout, view)
+		}
+		_, err = fmt.Fprintf(stdout, "factory_lane=%t trigger=%s autonomy=%s phase=%s work_item=%s status=%s created=%t\n", view.FactoryLane, view.Trigger, view.Autonomy, view.Phase, view.WorkItem.Key, view.WorkItem.Status, view.Created)
+		return err
+	case "status":
+		if command.Task != "" {
+			result, err := service.Status(ctx, command.Task)
+			if err != nil {
+				return err
+			}
+			view := newFactoryStatusView(result)
+			if command.JSON {
+				return commands.WriteJSON(stdout, view)
+			}
+			_, err = fmt.Fprintf(stdout, "factory_lane=%t trigger=%s autonomy=%s phase=%s known_phases=%s work_item=%s status=%s\n", view.FactoryLane, view.Trigger, view.Autonomy, view.Phase, strings.Join(view.KnownPhases, ","), view.WorkItem.Key, view.WorkItem.Status)
+			return err
+		}
+		floor, err := engine.FloorStatus(ctx)
+		if err != nil {
+			return err
+		}
+		if command.JSON {
+			return commands.WriteJSON(stdout, floor)
+		}
+		_, err = fmt.Fprintf(stdout, "active=%d queued=%d waiting=%d failed=%d closed=%d\n", floor.ActiveCount, floor.QueuedCount, floor.WaitingCount, floor.FailedCount, floor.ClosedCount)
+		for stage, count := range floor.StageBreakdown {
+			_, _ = fmt.Fprintf(stdout, "  stage=%s count=%d\n", stage, count)
+		}
+		return err
+	case "merge-gate":
+		result, err := service.EvaluateMergeGate(ctx, command.Task)
+		if err != nil {
+			return err
+		}
+		view := newFactoryMergeGateView(result)
+		if command.JSON {
+			return commands.WriteJSON(stdout, view)
+		}
+		_, err = fmt.Fprintf(stdout, "factory_lane=true merge_gate=passed merged=%t phase=%s pr_handoff_id=%d deploy_handoff_id=%s\n", view.Merged, view.Phase, view.PullRequestHandoff.ID, view.DeployHandoffID)
+		return err
+	case "pause":
+		if err := engine.Pause(ctx); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(stdout, "factory_paused=true")
+		return err
+	case "resume":
+		if err := engine.Resume(ctx); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(stdout, "factory_resumed=true")
+		return err
+	case "retry":
+		runID, err := strconv.ParseInt(command.RunID, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid run id: %w", err)
+		}
+		if err := engine.RetryRun(ctx, runID); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "run_id=%d retried=true\n", runID)
+		return err
+	case "abort":
+		runID, err := strconv.ParseInt(command.RunID, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid run id: %w", err)
+		}
+		if err := engine.AbortRun(ctx, runID); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "run_id=%d aborted=true\n", runID)
+		return err
+	default:
+		_, err := fmt.Fprintln(stdout, commands.FactoryUsage)
+		return err
+	}
+}
+
+type factoryCommandView struct {
+	FactoryLane   bool                `json:"factory_lane"`
+	Trigger       string              `json:"trigger"`
+	Autonomy      string              `json:"autonomy"`
+	Phase         string              `json:"phase"`
+	KnownPhases   []string            `json:"known_phases,omitempty"`
+	LatestRunID   *int64              `json:"latest_run_id,omitempty"`
+	PRHandoffID   string              `json:"pr_handoff_id,omitempty"`
+	BlockedReason string              `json:"blocked_reason,omitempty"`
+	Created       bool                `json:"created,omitempty"`
+	WorkItem      factoryWorkItemView `json:"work_item"`
+}
+
+type factoryWorkItemView struct {
+	ID                    int64  `json:"id"`
+	Key                   string `json:"key"`
+	Status                string `json:"status"`
+	WorkKind              string `json:"work_kind,omitempty"`
+	ExecutionIntent       string `json:"execution_intent,omitempty"`
+	ExecutionIntentSource string `json:"execution_intent_source,omitempty"`
+}
+
+type factoryMergeGateView struct {
+	FactoryLane        bool                          `json:"factory_lane"`
+	MergeGate          string                        `json:"merge_gate"`
+	Merged             bool                          `json:"merged"`
+	Phase              string                        `json:"phase"`
+	CommitSHA          string                        `json:"commit_sha,omitempty"`
+	URL                string                        `json:"url,omitempty"`
+	DeployHandoffID    string                        `json:"deploy_handoff_id,omitempty"`
+	WorkItem           factoryWorkItemView           `json:"work_item"`
+	PullRequestHandoff factoryPullRequestHandoffView `json:"pull_request_handoff"`
+}
+
+type factoryPullRequestHandoffView struct {
+	ID     int64  `json:"id"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+func newFactoryAdmissionView(result factory.AdmissionResult) factoryCommandView {
+	return factoryCommandView{
+		FactoryLane: true,
+		Trigger:     result.Trigger,
+		Autonomy:    result.Autonomy,
+		Phase:       result.Phase,
+		Created:     result.Created,
+		WorkItem:    newFactoryWorkItemView(result.Task),
+	}
+}
+
+func newFactoryStatusView(result factory.StatusResult) factoryCommandView {
+	return factoryCommandView{
+		FactoryLane:   true,
+		Trigger:       result.Trigger,
+		Autonomy:      result.Autonomy,
+		Phase:         result.Phase,
+		KnownPhases:   append([]string(nil), result.KnownPhases...),
+		LatestRunID:   result.LatestRunID,
+		PRHandoffID:   result.PRHandoffID,
+		BlockedReason: result.BlockedReason,
+		WorkItem:      newFactoryWorkItemView(result.Task),
+	}
+}
+
+func newFactoryWorkItemView(task sqlite.Task) factoryWorkItemView {
+	return factoryWorkItemView{
+		ID:                    task.ID,
+		Key:                   task.Key,
+		Status:                task.Status,
+		WorkKind:              task.WorkKind,
+		ExecutionIntent:       task.ExecutionIntent,
+		ExecutionIntentSource: task.ExecutionIntentSource,
+	}
+}
+
+func newFactoryMergeGateView(result factory.MergeGateResult) factoryMergeGateView {
+	return factoryMergeGateView{
+		FactoryLane:     true,
+		MergeGate:       "passed",
+		Merged:          result.Merged,
+		Phase:           result.Phase,
+		CommitSHA:       result.CommitSHA,
+		URL:             result.URL,
+		DeployHandoffID: result.DeployHandoffID,
+		WorkItem:        newFactoryWorkItemView(result.Task),
+		PullRequestHandoff: factoryPullRequestHandoffView{
+			ID:     result.Handoff.ID,
+			Repo:   result.Handoff.Repo,
+			Number: result.Handoff.Number,
+			URL:    result.Handoff.URL,
+		},
 	}
 }
 
@@ -1274,7 +1511,7 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 			command = parsed
 		}
 		action := approvalResolveAction(command.Decision)
-		result, err := approvalsvc.Service{Store: app.Store}.Resolve(ctx, approvalsvc.ResolveParams{
+		result, err := approvalsvc.Service{Store: app.Store, SnapshotRecorder: &snapshots.Recorder{Store: app.Store}}.Resolve(ctx, approvalsvc.ResolveParams{
 			ApprovalID: command.ApprovalID,
 			Action:     action,
 			DecisionBy: command.By,
@@ -2153,6 +2390,19 @@ func runIntakeReviewDecision(ctx context.Context, app bootstrap.App, command com
 					existing = loaded
 				}
 			}
+			if command.Factory && strings.TrimSpace(existing.WorkKind) != factory.WorkKindFactoryLane {
+				promoted, createdNow, err := promoteAcceptedIntakeToFactoryLane(ctx, app, item)
+				if err != nil {
+					return err
+				}
+				task = &promoted
+				workCreated = createdNow
+				decision = "accepted"
+				eventType = runtimeevents.EventIntakeReviewAccepted
+				status = "accepted"
+				summary = "Draft task accepted by operator and promoted to factory lane work item"
+				break
+			}
 			task = &existing
 			workCreated = false
 			decision = "accepted"
@@ -2200,7 +2450,14 @@ func runIntakeReviewDecision(ctx context.Context, app bootstrap.App, command com
 			policyReason = policy.Reason
 			break
 		}
-		created, createdNow, err := createTaskFromReviewedIntake(ctx, app, item)
+		var created sqlite.Task
+		var createdNow bool
+		var err error
+		if command.Factory {
+			created, createdNow, err = promoteAcceptedIntakeToFactoryLane(ctx, app, item)
+		} else {
+			created, createdNow, err = createTaskFromReviewedIntake(ctx, app, item)
+		}
 		if err != nil {
 			return err
 		}
@@ -6116,6 +6373,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		ShutdownRequested: &shutdownRequested,
 	}
 	goalService := goalruntime.NewService(app.Store)
+	autopilotService := autopilot.NewService(app.Store, jobService, schedulerService)
 	socialService := socialcopilot.Service{
 		Store:    app.Store,
 		Registry: app.Registry,
@@ -6206,7 +6464,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 	runLeaseMaintenanceCycle(operationCtx, leaseService, logger, loopConfig.leaseStaleAfter)
 
 	var background sync.WaitGroup
-	loopCount := 7
+	loopCount := 8
 	if mediaService != nil {
 		loopCount++
 	}
@@ -6218,6 +6476,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 	dispatchNudges := make(chan struct{}, 32)
 	go runSchedulerLoop(loopCtx, operationCtx, &background, schedulerService, dispatchNudges, logger, loopConfig.schedulerInterval)
 	go runGoalLoop(loopCtx, operationCtx, &background, goalService, logger, loopConfig.goalInterval)
+	go runAutopilotLoop(loopCtx, operationCtx, &background, autopilotService, logger, loopConfig.autopilotInterval)
 	go runTaskLoop(loopCtx, operationCtx, &background, healthService, healthDeps.RegistryHealthy, jobService, dispatchNudges, logger, loopConfig.taskInterval)
 	go runSelfHealLoop(loopCtx, operationCtx, &background, recoveryService, logger, loopConfig.selfHealInterval)
 	go runLeaseLoop(loopCtx, operationCtx, &background, leaseService, logger, loopConfig.leaseInterval, loopConfig.leaseStaleAfter)
@@ -6491,6 +6750,26 @@ func runGoalTickCycle(ctx context.Context, service goalruntime.Service, logger *
 			"skipped":  result.Skipped,
 		},
 	})
+}
+
+func runAutopilotLoop(ctx context.Context, operationCtx context.Context, wg *sync.WaitGroup, service *autopilot.Service, logger *logs.Logger, interval time.Duration) {
+	defer wg.Done()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			autopilotCtx, cancel := serveOperationContext(operationCtx)
+			if err := service.Tick(autopilotCtx); err != nil {
+				logBackgroundError(logger, "autopilot", err)
+			}
+			cancel()
+		}
+	}
 }
 
 func runSelfHealLoop(ctx context.Context, operationCtx context.Context, wg *sync.WaitGroup, service recovery.Service, logger *logs.Logger, interval time.Duration) {
