@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	runtimeevents "odin-os/internal/runtime/events"
 )
 
 func generateSnapshotKey(objectType string, objectID int64) string {
@@ -502,6 +504,23 @@ func (store *Store) SearchSnapshots(ctx context.Context, query string, limit int
 	}
 	defer rows2.Close()
 	return scanSnapshots(rows2)
+}
+
+func (store *Store) RecordSnapshotCreatedEvent(ctx context.Context, snapshot Snapshot) error {
+	payload := runtimeevents.SnapshotCreatedPayload{
+		SnapshotKey: snapshot.SnapshotKey,
+		ObjectType:  snapshot.ObjectType,
+		ObjectID:    snapshot.ObjectID,
+		Kind:        snapshot.Kind,
+	}
+	return appendEventTx(ctx, store.db, eventInsert{
+		StreamType: runtimeevents.StreamSnapshot,
+		StreamID:   snapshot.ID,
+		EventType:  runtimeevents.EventSnapshotCreated,
+		Scope:      snapshot.Scope,
+		Payload:    payload,
+		OccurredAt: time.Now().UTC(),
+	})
 }
 
 func (store *Store) getSnapshotsByIDs(ctx context.Context, ids []int64) ([]Snapshot, error) {
