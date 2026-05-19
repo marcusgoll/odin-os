@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"odin-os/internal/core/workspaces"
 	"odin-os/internal/runtime/snapshots"
 	"odin-os/internal/store/sqlite"
 )
@@ -33,7 +34,7 @@ func RunSnapshot(ctx context.Context, store *sqlite.Store, args []string, stdout
 
 	switch strings.ToLower(args[0]) {
 	case "create":
-		return runSnapshotCreate(ctx, recorder, args[1:], jsonOutput, stdout)
+		return runSnapshotCreate(ctx, store, recorder, args[1:], jsonOutput, stdout)
 	case "show":
 		return runSnapshotShow(ctx, svc, args[1:], jsonOutput, stdout)
 	case "list":
@@ -51,7 +52,7 @@ func RunSnapshot(ctx context.Context, store *sqlite.Store, args []string, stdout
 	}
 }
 
-func runSnapshotCreate(ctx context.Context, recorder snapshots.Recorder, args []string, jsonOutput bool, stdout io.Writer) error {
+func runSnapshotCreate(ctx context.Context, store *sqlite.Store, recorder snapshots.Recorder, args []string, jsonOutput bool, stdout io.Writer) error {
 	options, err := parseOptionTokens(args)
 	if err != nil {
 		return err
@@ -71,7 +72,15 @@ func runSnapshotCreate(ctx context.Context, recorder snapshots.Recorder, args []
 		return fmt.Errorf("object-id must be a positive integer")
 	}
 
+	ws, err := workspaces.Service{Store: store}.BootstrapDefaultWorkspace(ctx)
+	if err != nil {
+		return fmt.Errorf("bootstrap workspace: %w", err)
+	}
+
 	snapshot, err := recorder.Record(ctx, snapshots.CreateParams{
+		WorkspaceID: ws.ID,
+		Scope:       "workspace",
+		ScopeKey:    ws.Key,
 		ObjectType:  objectType,
 		ObjectID:    objectID,
 		ObjectKey:   fmt.Sprintf("%s-%d", objectType, objectID),
@@ -148,13 +157,17 @@ func runSnapshotSearch(ctx context.Context, svc snapshots.Service, args []string
 	if len(args) < 1 {
 		return fmt.Errorf("usage: odin snapshot search <query>")
 	}
-	options, err := parseOptionTokens(args)
+	// First arg is the query; remaining args are key=value options
+	query := strings.TrimSpace(args[0])
+	options, err := parseOptionTokens(args[1:])
 	if err != nil {
 		return err
 	}
-	query := strings.TrimSpace(options["query"])
 	if query == "" {
-		query = strings.Join(args, " ")
+		query = strings.TrimSpace(options["query"])
+	}
+	if query == "" {
+		return fmt.Errorf("usage: odin snapshot search <query>")
 	}
 	limit, err := parseKnowledgeLimit(options["limit"])
 	if err != nil {
