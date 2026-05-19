@@ -50,6 +50,7 @@ import (
 	delegationsvc "odin-os/internal/runtime/delegations"
 	runtimeevents "odin-os/internal/runtime/events"
 	factorysvc "odin-os/internal/runtime/factory"
+	factoryengine "odin-os/internal/runtime/factoryengine"
 	goalruntime "odin-os/internal/runtime/goals"
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
@@ -475,6 +476,7 @@ func runFactory(ctx context.Context, app bootstrap.App, args []string, stdout io
 			},
 		},
 	}
+	engine := factoryengine.NewService(app.Store, service)
 	switch command.Action {
 	case "start":
 		result, err := service.AdmitOperatorStart(ctx, factorysvc.AdmitOperatorInput{
@@ -492,15 +494,29 @@ func runFactory(ctx context.Context, app bootstrap.App, args []string, stdout io
 		_, err = fmt.Fprintf(stdout, "factory_lane=%t trigger=%s autonomy=%s phase=%s work_item=%s status=%s created=%t\n", view.FactoryLane, view.Trigger, view.Autonomy, view.Phase, view.WorkItem.Key, view.WorkItem.Status, view.Created)
 		return err
 	case "status":
-		result, err := service.Status(ctx, command.Task)
+		if command.Task != "" {
+			result, err := service.Status(ctx, command.Task)
+			if err != nil {
+				return err
+			}
+			view := newFactoryStatusView(result)
+			if command.JSON {
+				return commands.WriteJSON(stdout, view)
+			}
+			_, err = fmt.Fprintf(stdout, "factory_lane=%t trigger=%s autonomy=%s phase=%s known_phases=%s work_item=%s status=%s\n", view.FactoryLane, view.Trigger, view.Autonomy, view.Phase, strings.Join(view.KnownPhases, ","), view.WorkItem.Key, view.WorkItem.Status)
+			return err
+		}
+		floor, err := engine.FloorStatus(ctx)
 		if err != nil {
 			return err
 		}
-		view := newFactoryStatusView(result)
 		if command.JSON {
-			return commands.WriteJSON(stdout, view)
+			return commands.WriteJSON(stdout, floor)
 		}
-		_, err = fmt.Fprintf(stdout, "factory_lane=%t trigger=%s autonomy=%s phase=%s known_phases=%s work_item=%s status=%s\n", view.FactoryLane, view.Trigger, view.Autonomy, view.Phase, strings.Join(view.KnownPhases, ","), view.WorkItem.Key, view.WorkItem.Status)
+		_, err = fmt.Fprintf(stdout, "active=%d queued=%d waiting=%d failed=%d closed=%d\n", floor.ActiveCount, floor.QueuedCount, floor.WaitingCount, floor.FailedCount, floor.ClosedCount)
+		for stage, count := range floor.StageBreakdown {
+			_, _ = fmt.Fprintf(stdout, "  stage=%s count=%d\n", stage, count)
+		}
 		return err
 	case "merge-gate":
 		result, err := service.EvaluateMergeGate(ctx, command.Task)
@@ -512,6 +528,38 @@ func runFactory(ctx context.Context, app bootstrap.App, args []string, stdout io
 			return commands.WriteJSON(stdout, view)
 		}
 		_, err = fmt.Fprintf(stdout, "factory_lane=true merge_gate=passed merged=%t phase=%s pr_handoff_id=%d deploy_handoff_id=%s\n", view.Merged, view.Phase, view.PullRequestHandoff.ID, view.DeployHandoffID)
+		return err
+	case "pause":
+		if err := engine.Pause(ctx); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(stdout, "factory_paused=true")
+		return err
+	case "resume":
+		if err := engine.Resume(ctx); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(stdout, "factory_resumed=true")
+		return err
+	case "retry":
+		runID, err := strconv.ParseInt(command.RunID, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid run id: %w", err)
+		}
+		if err := engine.RetryRun(ctx, runID); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "run_id=%d retried=true\n", runID)
+		return err
+	case "abort":
+		runID, err := strconv.ParseInt(command.RunID, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid run id: %w", err)
+		}
+		if err := engine.AbortRun(ctx, runID); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "run_id=%d aborted=true\n", runID)
 		return err
 	default:
 		_, err := fmt.Fprintln(stdout, commands.FactoryUsage)

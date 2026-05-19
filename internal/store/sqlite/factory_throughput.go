@@ -39,12 +39,12 @@ type FactoryDelegation struct {
 }
 
 type FactoryEvent struct {
-	ID          int64
+	ID           int64
 	FactoryRunID int64
-	EventType   string
-	Payload     string
-	OccurredAt  time.Time
-	ProcessedAt *time.Time
+	EventType    string
+	Payload      string
+	OccurredAt   time.Time
+	ProcessedAt  *time.Time
 }
 
 type CreateFactoryRunParams struct {
@@ -475,4 +475,3 @@ func (store *Store) ListApprovedIntakeItemsWithoutFactoryRun(ctx context.Context
 	}
 	return items, rows.Err()
 }
-
