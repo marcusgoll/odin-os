@@ -109,26 +109,38 @@ type AgendaView struct {
 }
 
 type CompanionSwarmView struct {
-	ParentTaskID             int64    `json:"parent_task_id"`
-	ParentTaskKey            string   `json:"parent_task_key"`
-	ProjectKey               string   `json:"project_key"`
-	WorkspaceKey             string   `json:"workspace_key"`
-	InitiativeKey            *string  `json:"initiative_key,omitempty"`
-	CompanionKey             *string  `json:"companion_key,omitempty"`
-	Title                    string   `json:"title"`
-	Summary                  string   `json:"summary"`
-	Status                   string   `json:"status"`
-	BlockedReason            string   `json:"blocked_reason,omitempty"`
-	TerminalReason           string   `json:"terminal_reason,omitempty"`
-	ConvergenceMode          string   `json:"convergence_mode,omitempty"`
-	RequestedBudget          int      `json:"requested_budget,omitempty"`
-	DelegationCount          int      `json:"delegation_count"`
-	CompletedDelegationCount int      `json:"completed_delegation_count"`
-	ActiveChildRunCount      int      `json:"active_child_run_count"`
-	BacklogCount             int      `json:"backlog_count"`
-	BudgetBacklogCount       int      `json:"budget_backlog_count"`
-	WorktreeLeaseIDs         []int64  `json:"worktree_lease_ids,omitempty"`
-	BranchNames              []string `json:"branch_names,omitempty"`
+	ParentTaskID             int64   `json:"parent_task_id"`
+	ParentTaskKey            string  `json:"parent_task_key"`
+	ProjectKey               string  `json:"project_key"`
+	WorkspaceKey             string  `json:"workspace_key"`
+	InitiativeKey            *string `json:"initiative_key,omitempty"`
+	CompanionKey             *string `json:"companion_key,omitempty"`
+	Title                    string  `json:"title"`
+	Summary                  string  `json:"summary"`
+	Status                   string  `json:"status"`
+	BlockedReason            string  `json:"blocked_reason,omitempty"`
+	TerminalReason           string  `json:"terminal_reason,omitempty"`
+	ConvergenceMode          string  `json:"convergence_mode,omitempty"`
+	RequestedBudget          int     `json:"requested_budget,omitempty"`
+	DelegationCount          int     `json:"delegation_count"`
+	CompletedDelegationCount int     `json:"completed_delegation_count"`
+	ActiveChildRunCount      int     `json:"active_child_run_count"`
+	BacklogCount             int     `json:"backlog_count"`
+	BudgetBacklogCount       int     `json:"budget_backlog_count"`
+}
+
+type OrchestrationView struct {
+	ParentTaskID             int64  `json:"parent_task_id"`
+	ParentTaskKey            string `json:"parent_task_key"`
+	ProjectKey               string `json:"project_key"`
+	Status                   string `json:"status"`
+	TerminalReason           string `json:"terminal_reason,omitempty"`
+	PlanVersion              int    `json:"plan_version"`
+	DelegationCount          int    `json:"delegation_count"`
+	CompletedDelegationCount int    `json:"completed_delegation_count"`
+	ReviewerState            string `json:"reviewer_state"`
+	VerificationState        string `json:"verification_state"`
+	ShippingGate             string `json:"shipping_gate"`
 }
 
 type swarmContractDetails struct {
@@ -136,6 +148,15 @@ type swarmContractDetails struct {
 		RequestedBudget int    `json:"requested_budget"`
 		ConvergenceMode string `json:"convergence_mode"`
 	} `json:"swarm"`
+}
+
+type orchestrationArtifactEnvelope struct {
+	Type              string `json:"type"`
+	Version           int    `json:"version"`
+	ReviewerState     string `json:"reviewer_state"`
+	VerificationState string `json:"verification_state"`
+	ShippingGate      string `json:"shipping_gate"`
+	TerminalReason    string `json:"terminal_reason"`
 }
 
 type ProjectTransitionView struct {
@@ -730,8 +751,6 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 			COALESCE(ct.status, ''),
 			COALESCE(ct.blocked_reason, ''),
 			COALESCE(cr.status, ''),
-			d.worktree_lease_id,
-			COALESCE(d.branch_name, ''),
 			(SELECT COUNT(*)
 			 FROM delegation_artifacts da
 			 WHERE da.delegation_id = d.id
@@ -788,8 +807,6 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 			childTaskStatus      string
 			childBlockedReason   string
 			childRunStatus       string
-			worktreeLeaseID      sql.NullInt64
-			branchName           string
 			resultArtifactCount  int
 		)
 		if err := rows.Scan(
@@ -810,8 +827,6 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 			&childTaskStatus,
 			&childBlockedReason,
 			&childRunStatus,
-			&worktreeLeaseID,
-			&branchName,
 			&resultArtifactCount,
 		); err != nil {
 			return nil, err
@@ -841,12 +856,6 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 		}
 		if strings.EqualFold(childRunStatus, "running") {
 			acc.view.ActiveChildRunCount++
-		}
-		if worktreeLeaseID.Valid {
-			acc.view.WorktreeLeaseIDs = appendUniqueInt64(acc.view.WorktreeLeaseIDs, worktreeLeaseID.Int64)
-		}
-		if strings.TrimSpace(branchName) != "" {
-			acc.view.BranchNames = appendUniqueString(acc.view.BranchNames, strings.TrimSpace(branchName))
 		}
 		if strings.TrimSpace(childBlockedReason) != "" && acc.childBlockedReason == "" {
 			acc.childBlockedReason = strings.TrimSpace(childBlockedReason)
@@ -897,22 +906,103 @@ func ListCompanionSwarmViews(ctx context.Context, queryer Queryer, workspaceKey 
 	return views, nil
 }
 
-func appendUniqueInt64(values []int64, value int64) []int64 {
-	for _, existing := range values {
-		if existing == value {
-			return values
-		}
+func GetOrchestrationView(ctx context.Context, queryer Queryer, taskRef string) (OrchestrationView, error) {
+	taskRef = strings.TrimSpace(taskRef)
+	if taskRef == "" {
+		return OrchestrationView{}, fmt.Errorf("task is required")
 	}
-	return append(values, value)
-}
+	query := `
+		SELECT
+			t.id,
+			t.key,
+			p.key,
+			t.status,
+			t.terminal_reason,
+			t.artifacts_json,
+			d.id,
+			d.delegation_key,
+			d.role,
+			d.action_key,
+			d.artifact_target,
+			d.mutation_mode,
+			(SELECT COUNT(*)
+			 FROM delegation_artifacts da
+			 WHERE da.delegation_id = d.id
+			   AND da.artifact_type = 'result')
+		FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		LEFT JOIN delegations d ON d.parent_task_id = t.id
+		WHERE t.work_kind = 'orchestration_plan'
+		  AND (t.key = ? OR CAST(t.id AS TEXT) = ?)
+		ORDER BY d.id ASC
+	`
+	rows, err := queryer.QueryContext(ctx, query, taskRef, taskRef)
+	if err != nil {
+		return OrchestrationView{}, err
+	}
+	defer rows.Close()
 
-func appendUniqueString(values []string, value string) []string {
-	for _, existing := range values {
-		if existing == value {
-			return values
+	var view OrchestrationView
+	seen := false
+	for rows.Next() {
+		var (
+			taskID              int64
+			taskKey             string
+			projectKey          string
+			status              string
+			terminalReason      string
+			artifactsJSON       string
+			delegationID        sql.NullInt64
+			delegationKey       sql.NullString
+			role                sql.NullString
+			actionKey           sql.NullString
+			artifactTarget      sql.NullString
+			mutationMode        sql.NullString
+			resultArtifactCount int
+		)
+		if err := rows.Scan(&taskID, &taskKey, &projectKey, &status, &terminalReason, &artifactsJSON, &delegationID, &delegationKey, &role, &actionKey, &artifactTarget, &mutationMode, &resultArtifactCount); err != nil {
+			return OrchestrationView{}, err
+		}
+		if !seen {
+			view.ParentTaskID = taskID
+			view.ParentTaskKey = taskKey
+			view.ProjectKey = projectKey
+			view.Status = status
+			view.TerminalReason = strings.TrimSpace(terminalReason)
+			view.PlanVersion, view.ReviewerState, view.VerificationState, view.ShippingGate = parseOrchestrationArtifacts(artifactsJSON)
+			seen = true
+		}
+		if !delegationID.Valid {
+			continue
+		}
+		view.DelegationCount++
+		if resultArtifactCount > 0 {
+			view.CompletedDelegationCount++
+		}
+		if isProjectionOrchestrationReviewerDelegation(delegationKey.String, actionKey.String, artifactTarget.String, mutationMode.String) && resultArtifactCount > 0 && view.ReviewerState == "" {
+			view.ReviewerState = "received"
 		}
 	}
-	return append(values, value)
+	if err := rows.Err(); err != nil {
+		return OrchestrationView{}, err
+	}
+	if !seen {
+		return OrchestrationView{}, sql.ErrNoRows
+	}
+	if view.ReviewerState == "" {
+		view.ReviewerState = "missing"
+	}
+	if view.VerificationState == "" {
+		view.VerificationState = "missing"
+	}
+	if view.ShippingGate == "" {
+		if view.TerminalReason == "orchestration_shipping_ready" {
+			view.ShippingGate = "ready"
+		} else {
+			view.ShippingGate = "blocked"
+		}
+	}
+	return view, nil
 }
 
 func ListWorkspaceMemoryViews(ctx context.Context, queryer Queryer, query WorkspaceMemoryQuery) ([]WorkspaceMemoryView, error) {
@@ -1092,54 +1182,35 @@ func ListCompanionMemoryViews(ctx context.Context, queryer Queryer, query Compan
 
 func ListProjectTransitionViews(ctx context.Context, queryer Queryer) ([]ProjectTransitionView, error) {
 	rows, err := queryer.QueryContext(ctx, `
-		WITH task_counts AS (
-			SELECT
-				project_id,
-				COUNT(*) AS task_count,
-				COUNT(CASE WHEN status NOT IN ('completed', 'cancelled', 'dead_letter', 'timeout') THEN 1 END) AS open_task_count
-			FROM tasks
-			GROUP BY project_id
-		),
-		latest_events AS (
-			SELECT
-				project_id,
-				MAX(occurred_at) AS last_event_at
-			FROM events
-			WHERE project_id IS NOT NULL
-			GROUP BY project_id
-		),
-		latest_report_ids AS (
-			SELECT
-				project_id,
-				MAX(id) AS report_id
-			FROM project_transition_reports
-			GROUP BY project_id
-		),
-		latest_reports AS (
-			SELECT
-				ptr.project_id,
-				ptr.report_type,
-				ptr.recorded_at
-			FROM project_transition_reports ptr
-			JOIN latest_report_ids latest ON latest.report_id = ptr.id
-		)
 		SELECT
 			p.id,
 			p.key,
 			p.name,
 			p.scope,
-			COALESCE(tc.task_count, 0),
-			COALESCE(tc.open_task_count, 0),
-			le.last_event_at,
+			COUNT(DISTINCT t.id),
+			COUNT(DISTINCT CASE WHEN t.status NOT IN ('completed', 'cancelled', 'dead_letter', 'timeout') THEN t.id END),
+			MAX(e.occurred_at),
 			COALESCE(pt.state, ''),
 			COALESCE(pt.controller, ''),
-			COALESCE(lr.report_type, ''),
-			lr.recorded_at
+			COALESCE((
+				SELECT ptr.report_type
+				FROM project_transition_reports ptr
+				WHERE ptr.project_id = p.id
+				ORDER BY ptr.id DESC
+				LIMIT 1
+			), ''),
+			(
+				SELECT ptr.recorded_at
+				FROM project_transition_reports ptr
+				WHERE ptr.project_id = p.id
+				ORDER BY ptr.id DESC
+				LIMIT 1
+			)
 		FROM projects p
-		LEFT JOIN task_counts tc ON tc.project_id = p.id
-		LEFT JOIN latest_events le ON le.project_id = p.id
+		LEFT JOIN tasks t ON t.project_id = p.id
+		LEFT JOIN events e ON e.project_id = p.id
 		LEFT JOIN project_transitions pt ON pt.project_id = p.id
-		LEFT JOIN latest_reports lr ON lr.project_id = p.id
+		GROUP BY p.id, p.key, p.name, p.scope
 		ORDER BY p.id ASC
 	`)
 	if err != nil {
@@ -1506,48 +1577,6 @@ func ListBlockedItemViews(ctx context.Context, queryer Queryer) ([]BlockedItemVi
 	}
 
 	return views, wakeRows.Err()
-}
-
-func CountBlockedItemViews(ctx context.Context, queryer Queryer) (int, error) {
-	rows, err := queryer.QueryContext(ctx, `
-		SELECT COUNT(*)
-		FROM (
-			SELECT a.task_id
-			FROM approvals a
-			WHERE a.status = 'pending'
-			  AND a.task_id IS NOT NULL
-			UNION
-			SELECT r.task_id
-			FROM incidents i
-			JOIN runs r ON r.id = i.run_id
-			WHERE i.status = 'open'
-			  AND r.task_id IS NOT NULL
-			UNION
-			SELECT cp.task_id
-			FROM context_packets cp
-			WHERE cp.packet_scope = 'task_wake_packet'
-			  AND cp.status = 'active'
-			  AND cp.task_id IS NOT NULL
-			  AND cp.payload_json LIKE '%"blocking_reason"%'
-			UNION
-			SELECT t.id
-			FROM tasks t
-			WHERE t.status = 'blocked'
-			  AND t.blocked_reason <> ''
-		)
-	`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-
-	var count int
-	if rows.Next() {
-		if err := rows.Scan(&count); err != nil {
-			return 0, err
-		}
-	}
-	return count, rows.Err()
 }
 
 func ListIncidentViews(ctx context.Context, queryer Queryer) ([]IncidentView, error) {
@@ -2338,6 +2367,43 @@ func parseSwarmContractMetadata(detailsJSON string) (int, string, bool) {
 	return requestedBudget, convergenceMode, true
 }
 
+func parseOrchestrationArtifacts(raw string) (int, string, string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, "", "", ""
+	}
+	var artifacts []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &artifacts); err != nil {
+		return 0, "", "", ""
+	}
+	var planVersion int
+	var reviewerState, verificationState, shippingGate string
+	for _, rawArtifact := range artifacts {
+		var artifact orchestrationArtifactEnvelope
+		if err := json.Unmarshal(rawArtifact, &artifact); err != nil {
+			continue
+		}
+		switch strings.TrimSpace(artifact.Type) {
+		case "orchestration_plan":
+			if artifact.Version > planVersion {
+				planVersion = artifact.Version
+			}
+		case "orchestration_shipping_gate":
+			reviewerState = strings.TrimSpace(artifact.ReviewerState)
+			verificationState = strings.TrimSpace(artifact.VerificationState)
+			shippingGate = strings.TrimSpace(artifact.ShippingGate)
+		}
+	}
+	return planVersion, reviewerState, verificationState, shippingGate
+}
+
+func isProjectionOrchestrationReviewerDelegation(delegationKey string, actionKey string, artifactTarget string, mutationMode string) bool {
+	return strings.TrimSpace(delegationKey) == "review" &&
+		strings.TrimSpace(actionKey) == "review" &&
+		strings.TrimSpace(artifactTarget) == "review" &&
+		strings.TrimSpace(mutationMode) == "read_only"
+}
+
 func nullableInt64Ptr(value sql.NullInt64) *int64 {
 	if !value.Valid {
 		return nil
@@ -2361,4 +2427,46 @@ func projectionLimitClause(limit int) string {
 		return ``
 	}
 	return fmt.Sprintf(" LIMIT %d", limit)
+}
+
+func CountBlockedItemViews(ctx context.Context, queryer Queryer) (int, error) {
+	rows, err := queryer.QueryContext(ctx, `
+		SELECT COUNT(*)
+		FROM (
+			SELECT a.task_id
+			FROM approvals a
+			WHERE a.status = 'pending'
+			  AND a.task_id IS NOT NULL
+			UNION
+			SELECT r.task_id
+			FROM incidents i
+			JOIN runs r ON r.id = i.run_id
+			WHERE i.status = 'open'
+			  AND r.task_id IS NOT NULL
+			UNION
+			SELECT cp.task_id
+			FROM context_packets cp
+			WHERE cp.packet_scope = 'task_wake_packet'
+			  AND cp.status = 'active'
+			  AND cp.task_id IS NOT NULL
+			  AND cp.payload_json LIKE '%"blocking_reason"%'
+			UNION
+			SELECT t.id
+			FROM tasks t
+			WHERE t.status = 'blocked'
+			  AND t.blocked_reason <> ''
+		)
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	var count int
+	if rows.Next() {
+		if err := rows.Scan(&count); err != nil {
+			return 0, err
+		}
+	}
+	return count, rows.Err()
 }

@@ -28,6 +28,7 @@ const (
 	FailureGitHubAPIFailure             FailureCategory = "github_api_failure"
 	FailureDashboardAdminFailure        FailureCategory = "dashboard_admin_failure"
 	FailureDeploymentFailure            FailureCategory = "deployment_failure"
+	FailureExecutorQuotaExceeded        FailureCategory = "executor_quota_exceeded"
 	FailureUnknown                      FailureCategory = "unknown"
 )
 
@@ -49,6 +50,7 @@ const (
 	FailureCodePolicyDenied              FailureCode = "policy_denied"
 	FailureCodeExecutorUnavailable       FailureCode = "executor_unavailable"
 	FailureCodeMissingAcceptanceCriteria FailureCode = "missing_acceptance_criteria"
+	FailureCodeExecutorQuotaExceeded     FailureCode = "executor_quota_exceeded"
 )
 
 type NextStepTarget string
@@ -207,6 +209,9 @@ func classifyFailure(input FailureInput) FailureCategory {
 	if containsAny(text, "context deadline exceeded", "codex timeout", "timeout", "timed out") {
 		return FailureCodexTimeout
 	}
+	if containsAny(text, "usage limit", "purchase more credits", "hit your usage limit") {
+		return FailureExecutorQuotaExceeded
+	}
 	if containsAny(text, "dependency", "module not found", "no required module", "missing module", "package not found") {
 		return FailureDependencyIssue
 	}
@@ -259,7 +264,7 @@ func nextStepTargetFor(category FailureCategory) NextStepTarget {
 		return NextStepShim
 	case FailureMigrationConflict, FailureMergeConflict:
 		return NextStepArchitecture
-	case FailureDependencyIssue, FailurePermissionIssue, FailureCodexTimeout, FailureWorkspaceFailure, FailureGitHubAPIFailure, FailureDashboardAdminFailure, FailureDeploymentFailure:
+	case FailureDependencyIssue, FailurePermissionIssue, FailureCodexTimeout, FailureWorkspaceFailure, FailureGitHubAPIFailure, FailureDashboardAdminFailure, FailureDeploymentFailure, FailureExecutorQuotaExceeded:
 		return NextStepWorkflow
 	case FailureSecurityBlocker:
 		return NextStepArchitecture
@@ -402,7 +407,7 @@ func typeLabelFor(category FailureCategory) string {
 
 func retryRecommendedFor(category FailureCategory) bool {
 	switch category {
-	case FailureCodexTimeout, FailureDependencyIssue, FailureGitHubAPIFailure:
+	case FailureDependencyIssue, FailureGitHubAPIFailure:
 		return true
 	default:
 		return false

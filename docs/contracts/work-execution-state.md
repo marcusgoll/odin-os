@@ -19,6 +19,12 @@ Registry workflows and agent definitions can describe how work should be
 performed. They are authored assets, not runtime authority, until Odin invokes
 them through a Work Item and Run Attempt.
 
+`odin work orchestrate` is a thin work-execution surface over these existing
+authorities. `odin work orchestrate plan` creates a reviewable parent Work Item
+and plan artifact; later orchestration readback must still resolve through Work
+Item, Run Attempt, delegation, approval, artifact, event, and projection state.
+There is no parallel orchestration engine behind this command family.
+
 ## State Ownership Rules
 
 - `drafted` is not a Work Item status.
@@ -57,6 +63,11 @@ Each state claim must map to one of these existing operator surfaces:
 | --- | --- |
 | `odin work status [--json]` | counts Work Items, open Work Items, active Run Attempts, pending approvals, delivery profiles, failed retryable Work Items, retry-blocked Work Items, explicit intent Work Items, fallback intent Work Items, and any intent backfilled during the readback |
 | `odin work start --project <key> --title <text> [--intent ...]` | creates a queued Work Item and persists explicit operator intent when provided or derived delivery-profile intent when omitted |
+| `odin work orchestrate plan --project <key> --objective <text> [--json]` | creates an orchestration-plan Work Item and immutable plan artifact without launching child work |
+| `odin work orchestrate approve --task <id\|key> [--json]` | appends an approved immutable plan version so the operator can admit the plan without direct store edits |
+| `odin work orchestrate status --task <id\|key> [--json]` | reads orchestration state from the existing Work Item, Run Attempt, delegation, approval, artifact, event, and projection substrate |
+| `odin work orchestrate start --from-plan <id\|key> [--json]` | admits an approved plan into existing delegation and Work Item execution surfaces when policy, approval, and scope gates pass |
+| `odin work orchestrate review --task <id\|key> [--json]` | reports or runs the review gate through existing review, artifact, and convergence evidence |
 | `odin work dispatch --task <id\|key> --json` | admits dispatch, creates a Run Attempt, or blocks with a policy/approval reason |
 | `odin work execute --task <id\|key> --json` | executes an already dispatched Run Attempt and reports terminal state |
 | `odin task run --project <key> --title <text> --json` | proves the compatibility create-and-execute path |

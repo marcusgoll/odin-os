@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	runtimejobs "odin-os/internal/runtime/jobs"
 	"odin-os/internal/store/sqlite"
 )
 
@@ -26,6 +27,9 @@ type AggregationResult struct {
 	ProposedMemoryCandidates []string
 	WinningDelegationID      *int64
 	VerifierDelegationID     *int64
+	ReviewerState            string
+	VerificationState        string
+	ShippingGateState        string
 }
 
 type delegationResultEnvelope struct {
@@ -213,8 +217,9 @@ func (service Service) AggregateSwarm(ctx context.Context, parentTaskID int64) (
 		aggregation.TerminalReason = "swarm_results_pending"
 		aggregation.Summary = "Swarm results pending"
 	}
+	applyOrchestrationShippingGate(parentTask, &aggregation, delegations, results)
 
-	artifactsJSON, err := marshalAggregationArtifacts(aggregation, results)
+	artifactsJSON, err := marshalAggregationArtifacts(parentTask.ArtifactsJSON, aggregation, results)
 	if err != nil {
 		return AggregationResult{}, err
 	}
@@ -335,6 +340,84 @@ func (service Service) applyReviewGateConvergence(result *AggregationResult, out
 	result.Status = "completed"
 	result.Summary = strings.Join(uniqueNonEmptyStrings(producerSummaries), " + ")
 	result.Confidence = verifier.Confidence
+}
+
+func applyOrchestrationShippingGate(parentTask sqlite.Task, result *AggregationResult, delegations []sqlite.Delegation, outcomes []delegationResult) {
+	if strings.TrimSpace(parentTask.WorkKind) != runtimejobs.OrchestrationPlanWorkKind || result.ConvergenceMode != "review_gate" {
+		return
+	}
+
+	result.ReviewerState = "missing"
+	result.VerificationState = "missing"
+	result.ShippingGateState = "blocked"
+	var (
+		verifier          delegationResult
+		hasVerifier       bool
+		verifierEvidence  []string
+		producerSummaries []string
+		coverage          = orchestrationDelegationCoverageSummary(delegations, outcomes)
+	)
+	for _, outcome := range outcomes {
+		if !isOrchestrationReviewerDelegation(outcome.Delegation) {
+			producerSummaries = append(producerSummaries, outcome.Artifact.Summary)
+			continue
+		}
+		if !hasVerifier || outcome.Confidence >= verifier.Confidence {
+			verifier = outcome
+			hasVerifier = true
+		}
+		result.ReviewerState = "received"
+		verifierEvidence = append(verifierEvidence, outcome.Envelope.EvidenceRefs...)
+	}
+	if len(uniqueNonEmptyStrings(verifierEvidence)) > 0 {
+		result.VerificationState = "received"
+	}
+
+	if coverage.coveredVerifierDelegations == 0 {
+		result.Status = "blocked"
+		result.TerminalReason = "swarm_review_gate_pending_verifier"
+		result.Summary = "Swarm review gate is waiting for verifier output"
+		result.VerifierDelegationID = nil
+		return
+	}
+	if hasVerifier {
+		result.VerifierDelegationID = &verifier.Delegation.ID
+	}
+	if coverage.coveredProducerDelegations < coverage.expectedProducerDelegations {
+		result.Status = "blocked"
+		result.TerminalReason = "swarm_results_pending"
+		result.Summary = "Awaiting child result artifacts"
+		return
+	}
+	if len(result.UnresolvedRisks) > 0 {
+		result.Status = "blocked"
+		result.TerminalReason = "swarm_unresolved_risks"
+		result.Summary = fmt.Sprintf("Swarm blocked by unresolved risks: %s", strings.Join(result.UnresolvedRisks, "; "))
+		return
+	}
+	result.Status = "completed"
+	result.Summary = strings.Join(uniqueNonEmptyStrings(producerSummaries), " + ")
+	if hasVerifier {
+		result.Confidence = verifier.Confidence
+	}
+	if result.VerificationState != "received" {
+		result.Status = "blocked"
+		result.TerminalReason = "orchestration_verification_missing"
+		result.Summary = "Orchestration shipping blocked until verification evidence is recorded"
+		return
+	}
+	result.TerminalReason = "orchestration_shipping_ready"
+	result.ShippingGateState = "ready"
+	if strings.TrimSpace(result.Summary) == "" {
+		result.Summary = "Orchestration shipping ready"
+	}
+}
+
+func isOrchestrationReviewerDelegation(delegation sqlite.Delegation) bool {
+	return strings.TrimSpace(delegation.DelegationKey) == "review" &&
+		strings.TrimSpace(delegation.ActionKey) == "review" &&
+		strings.TrimSpace(delegation.ArtifactTarget) == "review" &&
+		strings.TrimSpace(delegation.MutationMode) == "read_only"
 }
 
 func (service Service) applyRankConvergence(result *AggregationResult, outcomes []delegationResult) {
@@ -507,6 +590,35 @@ func delegationCoverageSummary(delegations []sqlite.Delegation, outcomes []deleg
 	return coverage
 }
 
+func orchestrationDelegationCoverageSummary(delegations []sqlite.Delegation, outcomes []delegationResult) delegationCoverage {
+	coverage := delegationCoverage{
+		expectedDelegations: len(delegations),
+	}
+	outcomesByDelegation := make(map[int64]delegationResult, len(outcomes))
+	for _, outcome := range outcomes {
+		outcomesByDelegation[outcome.Delegation.ID] = outcome
+	}
+
+	for _, delegation := range delegations {
+		if isOrchestrationReviewerDelegation(delegation) {
+			coverage.expectedVerifierDelegations++
+		} else {
+			coverage.expectedProducerDelegations++
+		}
+		if _, ok := outcomesByDelegation[delegation.ID]; !ok {
+			continue
+		}
+		coverage.coveredDelegations++
+		if isOrchestrationReviewerDelegation(delegation) {
+			coverage.coveredVerifierDelegations++
+		} else {
+			coverage.coveredProducerDelegations++
+		}
+	}
+
+	return coverage
+}
+
 func isAggregationOutcomeArtifactType(artifactType string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(artifactType))
 	if normalized == "" {
@@ -548,7 +660,7 @@ func isVerifierArtifactType(artifactType string) bool {
 	return strings.Contains(artifactType, "verif") || strings.Contains(artifactType, "review")
 }
 
-func marshalAggregationArtifacts(result AggregationResult, outcomes []delegationResult) (string, error) {
+func marshalAggregationArtifacts(existingArtifactsJSON string, result AggregationResult, outcomes []delegationResult) (string, error) {
 	artifactIDs := make([]int64, 0, len(outcomes))
 	delegationIDs := make([]int64, 0, len(outcomes))
 	for _, outcome := range outcomes {
@@ -556,26 +668,48 @@ func marshalAggregationArtifacts(result AggregationResult, outcomes []delegation
 		delegationIDs = append(delegationIDs, outcome.Delegation.ID)
 	}
 
-	payload := []map[string]any{
-		{
-			"type":                       "swarm_aggregation",
-			"convergence_mode":           result.ConvergenceMode,
-			"status":                     result.Status,
-			"summary":                    result.Summary,
-			"confidence":                 result.Confidence,
-			"artifact_ids":               artifactIDs,
-			"delegation_ids":             delegationIDs,
-			"evidence_refs":              result.EvidenceRefs,
-			"unresolved_risks":           result.UnresolvedRisks,
-			"proposed_next_actions":      result.ProposedNextActions,
-			"proposed_memory_candidates": result.ProposedMemoryCandidates,
-		},
+	payload, err := preservedNonAggregationArtifacts(existingArtifactsJSON)
+	if err != nil {
+		return "", err
+	}
+
+	aggregation := map[string]any{
+		"type":                       "swarm_aggregation",
+		"convergence_mode":           result.ConvergenceMode,
+		"status":                     result.Status,
+		"summary":                    result.Summary,
+		"terminal_reason":            result.TerminalReason,
+		"confidence":                 result.Confidence,
+		"artifact_ids":               artifactIDs,
+		"delegation_ids":             delegationIDs,
+		"evidence_refs":              result.EvidenceRefs,
+		"unresolved_risks":           result.UnresolvedRisks,
+		"proposed_next_actions":      result.ProposedNextActions,
+		"proposed_memory_candidates": result.ProposedMemoryCandidates,
 	}
 	if result.WinningDelegationID != nil {
-		payload[0]["winning_delegation_id"] = *result.WinningDelegationID
+		aggregation["winning_delegation_id"] = *result.WinningDelegationID
 	}
 	if result.VerifierDelegationID != nil {
-		payload[0]["verifier_delegation_id"] = *result.VerifierDelegationID
+		aggregation["verifier_delegation_id"] = *result.VerifierDelegationID
+	}
+	aggregationJSON, err := json.Marshal(aggregation)
+	if err != nil {
+		return "", err
+	}
+	payload = append(payload, aggregationJSON)
+	if result.ReviewerState != "" || result.VerificationState != "" || result.ShippingGateState != "" {
+		shippingGateJSON, err := json.Marshal(map[string]any{
+			"type":               "orchestration_shipping_gate",
+			"reviewer_state":     result.ReviewerState,
+			"verification_state": result.VerificationState,
+			"shipping_gate":      result.ShippingGateState,
+			"terminal_reason":    result.TerminalReason,
+		})
+		if err != nil {
+			return "", err
+		}
+		payload = append(payload, shippingGateJSON)
 	}
 
 	encoded, err := json.Marshal(payload)
@@ -583,4 +717,31 @@ func marshalAggregationArtifacts(result AggregationResult, outcomes []delegation
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+func preservedNonAggregationArtifacts(raw string) ([]json.RawMessage, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var existing []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &existing); err != nil {
+		return nil, err
+	}
+	preserved := make([]json.RawMessage, 0, len(existing))
+	for _, artifact := range existing {
+		var object map[string]any
+		if err := json.Unmarshal(artifact, &object); err != nil {
+			preserved = append(preserved, artifact)
+			continue
+		}
+		artifactType, _ := object["type"].(string)
+		switch artifactType {
+		case "swarm_aggregation", "orchestration_shipping_gate":
+			continue
+		default:
+			preserved = append(preserved, artifact)
+		}
+	}
+	return preserved, nil
 }

@@ -61,6 +61,11 @@ The first slice should make the workflow visible and governable through Odin. It
 
 Add `odin work orchestrate` as a thin operator-facing product flow over existing Odin runtime authority.
 
+This means `odin work orchestrate plan` is an operator entrypoint for creating a
+reviewable parent Work Item and plan artifact, not a new runtime authority.
+There is no parallel orchestration engine; orchestration truth remains in Work
+Items, Run Attempts, delegations, approvals, artifacts, events, and projections.
+
 The command family should compile orchestration into the current substrate:
 
 - parent Work Item
@@ -95,6 +100,7 @@ Initial command family:
 
 ```text
 odin work orchestrate plan --project <key> --objective <text> [--json]
+odin work orchestrate approve --task <plan-id|key> [--json]
 odin work orchestrate start --from-plan <plan-id|artifact-ref> [--json]
 odin work orchestrate status --task <id|key> [--json]
 odin work orchestrate review --task <id|key> [--json]
@@ -102,7 +108,11 @@ odin work orchestrate review --task <id|key> [--json]
 
 `plan` creates or updates a parent Work Item with `work_kind=orchestration_plan` and stores the immutable plan version in that Work Item's `artifacts_json`. It does not mutate project files or launch executor children.
 
-`start` admits an approved parent orchestration-plan Work Item and materializes child delegations under it. It must fail closed if the plan has unresolved write-scope conflicts, missing verification criteria, missing reviewer role, missing child budgets, or required approvals.
+`approve` appends an approved immutable plan version through the existing Work
+Item artifact authority. `start` admits an approved parent orchestration-plan
+Work Item and materializes child delegations under it. It must fail closed if
+the plan has unresolved write-scope conflicts, missing verification criteria,
+missing reviewer role, missing child budgets, or required approvals.
 
 `status` reads existing Work Item, Run Attempt, delegation, approval, and projection state. It must not compute a second status model.
 
@@ -207,7 +217,7 @@ The parent Work Item can become shipping-ready only when:
 - required approvals are resolved
 - aggregation completes without `swarm_results_pending`, `swarm_review_gate_pending_verifier`, `swarm_unresolved_risks`, or budget exhaustion
 
-Shipping-ready is a projection over evidence. It is not a new primary Work Item status.
+shipping-ready is a projection over evidence. It is not a new primary Work Item status.
 
 ## Reused Components
 
@@ -315,8 +325,11 @@ go test ./internal/cli/commands ./internal/app/lifecycle ./internal/runtime/dele
 go test ./...
 go vet ./...
 go build ./cmd/odin-os
-ODIN_ROOT="$(mktemp -d)" ./bin/odin work orchestrate plan --project <fixture-project> --objective "..." --json
-ODIN_ROOT="$(mktemp -d)" ./bin/odin work orchestrate status --task <parent-task> --json
+tmp_root="$(mktemp -d)"
+ODIN_ROOT="$tmp_root" ./bin/odin work orchestrate plan --project <fixture-project> --objective "..." --json
+ODIN_ROOT="$tmp_root" ./bin/odin work orchestrate approve --task <parent-task> --json
+ODIN_ROOT="$tmp_root" ./bin/odin work orchestrate start --from-plan <parent-task> --json
+ODIN_ROOT="$tmp_root" ./bin/odin work orchestrate status --task <parent-task> --json
 ```
 
 The final proof command set should be adjusted to the exact fixture and command names chosen in implementation, but real `./bin/odin` proof is required before claiming the feature works.

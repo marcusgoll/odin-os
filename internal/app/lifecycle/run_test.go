@@ -5125,6 +5125,28 @@ func TestRunWorkStartAndStatusUseCanonicalCommandPath(t *testing.T) {
 	}
 }
 
+func TestRunWorkOrchestratePlanUsesCanonicalCommandPath(t *testing.T) {
+	t.Parallel()
+
+	root := testRepoRoot(t)
+
+	var output bytes.Buffer
+	err := Run(context.Background(), root, []string{"work", "orchestrate", "plan", "--project", "alpha-cli", "--objective", "Ship feature", "--json"}, strings.NewReader(""), &output)
+	if err != nil {
+		t.Fatalf("Run(work orchestrate plan) error = %v", err)
+	}
+	for _, want := range []string{
+		`"task_key": "orchestration-plan-ship-feature"`,
+		`"plan_version": 1`,
+		`"approval_state": "draft"`,
+		`"blocked": true`,
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("Run(work orchestrate plan) output = %q, want %q", output.String(), want)
+		}
+	}
+}
+
 func TestRunWorkProfilesExposeManagedProjectDeliveryProfile(t *testing.T) {
 	t.Parallel()
 

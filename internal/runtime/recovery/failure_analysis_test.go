@@ -188,3 +188,37 @@ func TestFailureAnalysisArtifactIsDeterministicJSON(t *testing.T) {
 		t.Fatalf("payload has surrounding whitespace: %q", payload)
 	}
 }
+
+func TestAnalyzeFailureExecutorQuotaExceeded(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		errorText string
+	}{
+		{"usage limit", "You have exceeded your usage limit. Purchase more credits to continue."},
+		{"purchase more credits", "Please purchase more credits to continue using this service."},
+		{"hit your usage limit", "You have hit your usage limit for the month."},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			analysis := recovery.AnalyzeFailure(recovery.FailureInput{
+				Step:                  "codex_run",
+				TicketTitle:           "Refactor runner",
+				AcceptanceCriteria:    []string{"worker completes"},
+				ExistingBehaviorKnown: true,
+				ErrorText:             tt.errorText,
+			})
+			if analysis.Category != recovery.FailureExecutorQuotaExceeded {
+				t.Fatalf("Category = %q, want %q", analysis.Category, recovery.FailureExecutorQuotaExceeded)
+			}
+			if analysis.RetryRecommended {
+				t.Fatal("RetryRecommended = true, want false for quota exceeded")
+			}
+			if analysis.NextStepTarget != recovery.NextStepWorkflow {
+				t.Fatalf("NextStepTarget = %q, want %q", analysis.NextStepTarget, recovery.NextStepWorkflow)
+			}
+		})
+	}
+}

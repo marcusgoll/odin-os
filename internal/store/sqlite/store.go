@@ -23,6 +23,7 @@ var ErrWorktreeLeaseConflict = errors.New("worktree lease conflict")
 var ErrTaskIntakeConflict = errors.New("task intake conflict")
 var ErrRuntimeStateBootMismatch = errors.New("runtime state boot mismatch")
 var ErrRuntimeStateConcurrentUpdate = errors.New("runtime state concurrent update")
+var ErrDelegationMaterializationConflict = errors.New("delegation materialization conflict")
 
 const (
 	runtimeStateSingletonKey       = "primary"
@@ -45,6 +46,11 @@ type Store struct {
 	closeOnce               sync.Once
 	Now                     func() time.Time
 	BrowserSessionHandoffID func() (string, error)
+}
+
+type MaterializeDelegationBatchParams struct {
+	ParentTaskID int64
+	Delegations  []CreateDelegationParams
 }
 
 func Open(path string) (*Store, error) {
@@ -6667,7 +6673,109 @@ func (store *Store) CreateDelegations(ctx context.Context, params []CreateDelega
 	return delegations, nil
 }
 
-func (store *Store) createDelegationTx(ctx context.Context, tx *sql.Tx, params CreateDelegationParams, now time.Time) (Delegation, error) {
+func (store *Store) MaterializeDelegationBatch(ctx context.Context, params MaterializeDelegationBatchParams) ([]Delegation, bool, error) {
+	if params.ParentTaskID <= 0 {
+		return nil, false, fmt.Errorf("parent task is required")
+	}
+	if len(params.Delegations) == 0 {
+		return nil, false, nil
+	}
+	if err := validateDelegationBatchMaterializationParams(params); err != nil {
+		return nil, false, err
+	}
+
+	now := store.now()
+	var (
+		delegations []Delegation
+		reused      bool
+	)
+	err := store.withImmediateTx(ctx, func(tx migrationExecutor) error {
+		existing, err := store.listDelegationsQuery(ctx, tx, ListDelegationsParams{ParentTaskID: &params.ParentTaskID})
+		if err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			if !delegationBatchMatchesCreateParams(existing, params.Delegations) {
+				return fmt.Errorf("%w: parent task %d already has a different delegation batch", ErrDelegationMaterializationConflict, params.ParentTaskID)
+			}
+			delegations = existing
+			reused = true
+			return nil
+		}
+
+		delegations = make([]Delegation, 0, len(params.Delegations))
+		for _, param := range params.Delegations {
+			record, err := store.createDelegationTx(ctx, tx, param, now)
+			if err != nil {
+				return err
+			}
+			delegations = append(delegations, record)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return delegations, reused, nil
+}
+
+func validateDelegationBatchMaterializationParams(params MaterializeDelegationBatchParams) error {
+	seen := make(map[string]struct{}, len(params.Delegations))
+	for _, delegation := range params.Delegations {
+		if delegation.ParentTaskID != params.ParentTaskID {
+			return fmt.Errorf("delegation parent task %d does not match materialization parent task %d", delegation.ParentTaskID, params.ParentTaskID)
+		}
+		delegationKey := strings.TrimSpace(delegation.DelegationKey)
+		if delegationKey == "" {
+			return fmt.Errorf("delegation key is required")
+		}
+		if _, ok := seen[delegationKey]; ok {
+			return fmt.Errorf("%w: duplicate delegation key %q", ErrDelegationMaterializationConflict, delegationKey)
+		}
+		seen[delegationKey] = struct{}{}
+		if _, err := normalizeDelegationJSON(delegation.DetailsJSON); err != nil {
+			return fmt.Errorf("invalid delegation details JSON: %w", err)
+		}
+	}
+	return nil
+}
+
+func delegationBatchMatchesCreateParams(existing []Delegation, expected []CreateDelegationParams) bool {
+	if len(existing) != len(expected) {
+		return false
+	}
+	expectedByKey := make(map[string]CreateDelegationParams, len(expected))
+	for _, param := range expected {
+		expectedByKey[strings.TrimSpace(param.DelegationKey)] = param
+	}
+	for _, delegation := range existing {
+		param, ok := expectedByKey[strings.TrimSpace(delegation.DelegationKey)]
+		if !ok {
+			return false
+		}
+		expectedDetails, err := normalizeDelegationJSON(param.DetailsJSON)
+		if err != nil {
+			return false
+		}
+		if delegation.ParentTaskID != param.ParentTaskID ||
+			delegation.ProjectID != param.ProjectID ||
+			strings.TrimSpace(delegation.Scope) != strings.TrimSpace(param.Scope) ||
+			strings.TrimSpace(delegation.Role) != strings.TrimSpace(param.Role) ||
+			strings.TrimSpace(delegation.ActionClass) != strings.TrimSpace(param.ActionClass) ||
+			strings.TrimSpace(delegation.ActionKey) != strings.TrimSpace(param.ActionKey) ||
+			strings.TrimSpace(delegation.MutationMode) != strings.TrimSpace(param.MutationMode) ||
+			strings.TrimSpace(delegation.ConvergenceMode) != strings.TrimSpace(param.ConvergenceMode) ||
+			strings.TrimSpace(delegation.ArtifactTarget) != strings.TrimSpace(param.ArtifactTarget) ||
+			strings.TrimSpace(delegation.Executor) != strings.TrimSpace(param.Executor) ||
+			strings.TrimSpace(delegation.BranchName) != strings.TrimSpace(param.BranchName) ||
+			strings.TrimSpace(delegation.DetailsJSON) != expectedDetails {
+			return false
+		}
+	}
+	return true
+}
+
+func (store *Store) createDelegationTx(ctx context.Context, tx migrationExecutor, params CreateDelegationParams, now time.Time) (Delegation, error) {
 	detailsJSON, err := normalizeDelegationJSON(params.DetailsJSON)
 	if err != nil {
 		return Delegation{}, fmt.Errorf("invalid delegation details JSON: %w", err)
@@ -6729,7 +6837,7 @@ func (store *Store) createDelegationTx(ctx context.Context, tx *sql.Tx, params C
 	if err != nil {
 		return Delegation{}, err
 	}
-	delegation, err := store.getDelegationTx(ctx, tx, delegationID)
+	delegation, err := store.getDelegationQuery(ctx, tx, delegationID)
 	if err != nil {
 		return Delegation{}, err
 	}
@@ -6757,6 +6865,12 @@ func (store *Store) GetDelegation(ctx context.Context, delegationID int64) (Dele
 }
 
 func (store *Store) ListDelegations(ctx context.Context, params ListDelegationsParams) ([]Delegation, error) {
+	return store.listDelegationsQuery(ctx, store.db, params)
+}
+
+func (store *Store) listDelegationsQuery(ctx context.Context, queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, params ListDelegationsParams) ([]Delegation, error) {
 	query := `
 		SELECT
 			id,
@@ -6810,7 +6924,7 @@ func (store *Store) ListDelegations(ctx context.Context, params ListDelegationsP
 	}
 	query += ` ORDER BY id ASC`
 
-	rows, err := store.db.QueryContext(ctx, query, args...)
+	rows, err := queryer.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -9585,6 +9699,29 @@ func (store *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
+func (store *Store) withImmediateTx(ctx context.Context, fn func(migrationExecutor) error) error {
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	committed := false
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	defer rollbackImmediate(ctx, conn, &committed)
+
+	if err := fn(conn); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
 func (store *Store) getInitiativeTx(ctx context.Context, tx *sql.Tx, workspaceID int64, key string) (Initiative, error) {
 	row := tx.QueryRowContext(ctx, `
 		SELECT id, workspace_id, key, title, kind, status, summary, owner_companion_id, linked_project_id, created_at, updated_at
@@ -9619,7 +9756,7 @@ type eventInsert struct {
 	Version    int
 }
 
-func appendEventTx(ctx context.Context, tx *sql.Tx, params eventInsert) error {
+func appendEventTx(ctx context.Context, tx migrationExecutor, params eventInsert) error {
 	payload, err := runtimeevents.EncodePayload(params.Payload)
 	if err != nil {
 		return err
@@ -9648,7 +9785,7 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, params eventInsert) error {
 	return err
 }
 
-func appendDelegationEventTx(ctx context.Context, tx *sql.Tx, delegation Delegation, eventType runtimeevents.Type, payload any, occurredAt time.Time) error {
+func appendDelegationEventTx(ctx context.Context, tx migrationExecutor, delegation Delegation, eventType runtimeevents.Type, payload any, occurredAt time.Time) error {
 	return appendEventTx(ctx, tx, eventInsert{
 		StreamType: runtimeevents.StreamDelegation,
 		StreamID:   delegation.ID,

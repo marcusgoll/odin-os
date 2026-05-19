@@ -660,3 +660,114 @@ func mustQueueWorkItemTask(t *testing.T, ctx context.Context, service Service, p
 	}
 	return task
 }
+
+
+func TestQueueDelegatedChildCopiesAcceptanceCriteria(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openWorkItemServiceStore(t)
+	defer store.Close()
+
+	workspaceID, projectID, initiativeID, companionID := seedWorkItemLinks(t, ctx, store)
+	service := Service{Store: store}
+
+	parentTask, err := service.Queue(ctx, sqlite.CreateTaskParams{
+		ProjectID:          projectID,
+		Key:                "parent-with-criteria",
+		Title:              "Parent task",
+		Scope:              "project",
+		RequestedBy:        "operator",
+		WorkspaceID:        &workspaceID,
+		InitiativeID:       &initiativeID,
+		CompanionID:        &companionID,
+		WorkKind:           "swarm",
+		AcceptanceCriteria: []string{"parent-criterion-1", "parent-criterion-2"},
+	})
+	if err != nil {
+		t.Fatalf("Queue(parent) error = %v", err)
+	}
+
+	delegation, err := store.CreateDelegation(ctx, sqlite.CreateDelegationParams{
+		ParentTaskID:  parentTask.ID,
+		ProjectID:     projectID,
+		Scope:         "project",
+		DelegationKey: "test-delegation",
+		Role:          "worker",
+		ActionClass:   "review",
+		ActionKey:     "go-orchestrator",
+		Status:        "active",
+		DetailsJSON:   `{"acceptance_criteria":["delegation-criterion-1"]}`,
+	})
+	if err != nil {
+		t.Fatalf("CreateDelegation() error = %v", err)
+	}
+
+	child, err := service.QueueDelegatedChild(ctx, QueueDelegatedChildParams{
+		ParentTask: parentTask,
+		Delegation: delegation,
+		Objective:  "Test child task",
+	})
+	if err != nil {
+		t.Fatalf("QueueDelegatedChild() error = %v", err)
+	}
+
+	if len(child.AcceptanceCriteria) != 1 || child.AcceptanceCriteria[0] != "delegation-criterion-1" {
+		t.Fatalf("child.AcceptanceCriteria = %v, want [delegation-criterion-1]", child.AcceptanceCriteria)
+	}
+}
+
+func TestQueueDelegatedChildFallsBackToParentAcceptanceCriteria(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openWorkItemServiceStore(t)
+	defer store.Close()
+
+	workspaceID, projectID, initiativeID, companionID := seedWorkItemLinks(t, ctx, store)
+	service := Service{Store: store}
+
+	parentTask, err := service.Queue(ctx, sqlite.CreateTaskParams{
+		ProjectID:          projectID,
+		Key:                "parent-with-criteria-fallback",
+		Title:              "Parent task fallback",
+		Scope:              "project",
+		RequestedBy:        "operator",
+		WorkspaceID:        &workspaceID,
+		InitiativeID:       &initiativeID,
+		CompanionID:        &companionID,
+		WorkKind:           "swarm",
+		AcceptanceCriteria: []string{"parent-criterion-1", "parent-criterion-2"},
+	})
+	if err != nil {
+		t.Fatalf("Queue(parent) error = %v", err)
+	}
+
+	delegation, err := store.CreateDelegation(ctx, sqlite.CreateDelegationParams{
+		ParentTaskID:  parentTask.ID,
+		ProjectID:     projectID,
+		Scope:         "project",
+		DelegationKey: "test-delegation-fallback",
+		Role:          "worker",
+		ActionClass:   "review",
+		ActionKey:     "go-orchestrator",
+		Status:        "active",
+		DetailsJSON:   `{}`,
+	})
+	if err != nil {
+		t.Fatalf("CreateDelegation() error = %v", err)
+	}
+
+	child, err := service.QueueDelegatedChild(ctx, QueueDelegatedChildParams{
+		ParentTask: parentTask,
+		Delegation: delegation,
+		Objective:  "Test child task fallback",
+	})
+	if err != nil {
+		t.Fatalf("QueueDelegatedChild() error = %v", err)
+	}
+
+	if len(child.AcceptanceCriteria) != 2 || child.AcceptanceCriteria[0] != "parent-criterion-1" || child.AcceptanceCriteria[1] != "parent-criterion-2" {
+		t.Fatalf("child.AcceptanceCriteria = %v, want [parent-criterion-1 parent-criterion-2]", child.AcceptanceCriteria)
+	}
+}

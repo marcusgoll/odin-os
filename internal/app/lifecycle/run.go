@@ -24,6 +24,7 @@ import (
 	appbackup "odin-os/internal/app/backup"
 	"odin-os/internal/app/bootstrap"
 	appconfig "odin-os/internal/app/config"
+	clicommands "odin-os/internal/cli/commands"
 	commands "odin-os/internal/cli/commands"
 	clioverview "odin-os/internal/cli/overview"
 	clirender "odin-os/internal/cli/render"
@@ -49,8 +50,6 @@ import (
 	conversationsvc "odin-os/internal/runtime/conversation"
 	delegationsvc "odin-os/internal/runtime/delegations"
 	runtimeevents "odin-os/internal/runtime/events"
-	factorysvc "odin-os/internal/runtime/factory"
-	factoryengine "odin-os/internal/runtime/factoryengine"
 	goalruntime "odin-os/internal/runtime/goals"
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
@@ -58,7 +57,6 @@ import (
 	runtimenotifications "odin-os/internal/runtime/notifications"
 	runtimeoverview "odin-os/internal/runtime/overview"
 	"odin-os/internal/runtime/projections"
-	openroutersmoke "odin-os/internal/runtime/providers/openrouter_smoke"
 	"odin-os/internal/runtime/recovery"
 	"odin-os/internal/runtime/reviewqueue"
 	"odin-os/internal/runtime/runs"
@@ -77,11 +75,10 @@ import (
 
 var errRuntimeNotReady = errors.New("runtime not ready")
 
-const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work factory scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser x task initiative companion team profile followup trigger scheduler transition skills design provider e2e\n\nRun detail: odin runs show <id>"
-const runsUsage = "usage: odin runs [--json] | odin runs show <run-id> | odin runs routing (--run <run-id>|--task <id|key>) [--json]"
+const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser task initiative companion profile followup trigger scheduler transition skills design e2e\n\nRun detail: odin runs show <id>"
 
 const schedulerUsage = "usage: odin scheduler tick [now=<RFC3339>] [recovery=<true|false>] [--dry-run|dry_run=<true|false>] [--json]"
-const capabilitiesUsage = "usage: odin capabilities list [--kind agent|skill|workflow|command|tool] [--scope <scope>] [--curated] [--json]\n       odin capabilities show <id> [--version <version>] [--json]"
+const capabilitiesUsage = "usage: odin capabilities list [--kind agent|skill|workflow|command|tool] [--scope <scope>] [--json]\n       odin capabilities show <id> [--version <version>] [--json]"
 const capabilityCommandSource = "capability_gateway"
 const capabilityPluginModel = "plugins_are_packages_not_runtime_kind"
 const serveUsage = "usage: odin serve"
@@ -156,6 +153,10 @@ func serveLoopConfigFromContext(ctx context.Context) serveLoopConfig {
 	return cfg
 }
 
+type notificationRouter interface {
+	RoutePendingEvents(context.Context) (runtimenotifications.RoutePendingResult, error)
+}
+
 type healthLoopDeps struct {
 	Store              *sqlite.Store
 	RuntimeState       runtimestate.Service
@@ -168,10 +169,6 @@ type healthLoopDeps struct {
 	ShutdownRequested  *atomic.Bool
 	BootID             string
 	RuntimeRoot        string
-}
-
-type notificationRouter interface {
-	RoutePendingEvents(context.Context) (runtimenotifications.RoutePendingResult, error)
 }
 
 type serveDashboardAdmin struct {
@@ -319,11 +316,7 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "capabilities":
 		return runCapabilities(ctx, app, args[1:], stdout)
 	case "tui":
-		state, err := loadCLIState(app)
-		if err != nil {
-			return err
-		}
-		return runTUIWithApp(ctx, app, state.Scope, args[1:], stdout)
+		return runTUI(ctx, args[1:], stdout)
 	case "status":
 		return runStatus(ctx, app, cfg, args[1:], stdout)
 	case "legacy":
@@ -334,30 +327,8 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return commands.RunWorkspace(ctx, app.Store, app.Registry, args[1:], stdout)
 	case "work":
 		return commands.RunWork(ctx, app.Store, app.Registry, app.RegistrySnapshot, args[1:], stdout, commands.WorkOptions{
-			JobService: jobs.Service{
-				Store:              app.Store,
-				RuntimeRoot:        app.RuntimeRoot,
-				Registry:           app.Registry,
-				Executors:          app.Executors,
-				ExecutorConfig:     app.ExecutorConfig,
-				ModelRegistry:      app.ModelRegistry,
-				PromptRenderer:     app.PromptRenderer,
-				PromptTemplateName: app.PromptTemplateName,
-				Transitions:        projects.Service{Store: app.Store},
-				Leases: leases.Manager{
-					Store:        app.Store,
-					Git:          gitadapter.Adapter{},
-					WorktreeRoot: worktrees.DefaultRoot(),
-				},
-				Now: time.Now,
-				SkillInvocations: skillInvocationTaskRunner{
-					app:     app,
-					service: newSkillService(app, nil),
-				},
-			},
+			JobService: lifecycleWorkJobService(app),
 		})
-	case "factory":
-		return runFactory(ctx, app, args[1:], stdout)
 	case "scope":
 		return runScope(app, args[1:], stdout)
 	case "jobs":
@@ -390,8 +361,6 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runMobilePreflight(cfg, args[1:], stdout)
 	case "browser":
 		return runBrowser(ctx, app, args[1:], stdout)
-	case "x":
-		return runX(ctx, app, args[1:], stdout)
 	case "transition":
 		return runTransition(ctx, app, args[1:], stdout)
 	case "task":
@@ -400,8 +369,6 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runInitiative(ctx, app, args[1:], stdout)
 	case "companion":
 		return runCompanion(ctx, app, args[1:], stdout)
-	case "team":
-		return runTeam(ctx, app, args[1:], stdout)
 	case "profile":
 		return commands.RunProfile(ctx, app.Store, args[1:], stdout)
 	case "followup":
@@ -414,8 +381,6 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runSkills(ctx, app, args[1:], stdout)
 	case "design":
 		return runDesign(ctx, app, args[1:], stdout)
-	case "provider":
-		return runProvider(ctx, app, args[1:], stdout)
 	case "doctor":
 		return runDoctor(ctx, app, cfg, args[1:], stdout)
 	case "healthcheck":
@@ -444,222 +409,22 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	}
 }
 
-func runFactory(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
-	if len(args) == 0 || isHelpArgs(args) {
-		_, err := fmt.Fprintln(stdout, commands.FactoryUsage)
-		return err
-	}
-	command, err := commands.ParseFactory(args)
-	if err != nil {
-		return err
-	}
-	service := factorysvc.Service{
-		Store: app.Store,
-		Jobs: jobs.Service{
-			Store:              app.Store,
-			RuntimeRoot:        app.RuntimeRoot,
-			Registry:           app.Registry,
-			Executors:          app.Executors,
-			ExecutorConfig:     app.ExecutorConfig,
-			PromptRenderer:     app.PromptRenderer,
-			PromptTemplateName: app.PromptTemplateName,
-			Transitions:        projects.Service{Store: app.Store},
-			Leases: leases.Manager{
-				Store:        app.Store,
-				Git:          gitadapter.Adapter{},
-				WorktreeRoot: worktrees.DefaultRoot(),
-			},
-			Now: time.Now,
-			SkillInvocations: skillInvocationTaskRunner{
-				app:     app,
-				service: newSkillService(app, nil),
-			},
+func lifecycleWorkJobService(app bootstrap.App) jobs.Service {
+	return jobs.Service{
+		Store:              app.Store,
+		RuntimeRoot:        app.RuntimeRoot,
+		Registry:           app.Registry,
+		Executors:          app.Executors,
+		ExecutorConfig:     app.ExecutorConfig,
+		PromptRenderer:     app.PromptRenderer,
+		PromptTemplateName: app.PromptTemplateName,
+		Transitions:        projects.Service{Store: app.Store},
+		Leases: leases.Manager{
+			Store:        app.Store,
+			Git:          gitadapter.Adapter{},
+			WorktreeRoot: worktrees.DefaultRoot(),
 		},
-	}
-	engine := factoryengine.NewService(app.Store, service)
-	switch command.Action {
-	case "start":
-		result, err := service.AdmitOperatorStart(ctx, factorysvc.AdmitOperatorInput{
-			ProjectKey:  command.Project,
-			Title:       command.Title,
-			RequestedBy: "operator",
-		})
-		if err != nil {
-			return err
-		}
-		view := newFactoryAdmissionView(result)
-		if command.JSON {
-			return commands.WriteJSON(stdout, view)
-		}
-		_, err = fmt.Fprintf(stdout, "factory_lane=%t trigger=%s autonomy=%s phase=%s work_item=%s status=%s created=%t\n", view.FactoryLane, view.Trigger, view.Autonomy, view.Phase, view.WorkItem.Key, view.WorkItem.Status, view.Created)
-		return err
-	case "status":
-		if command.Task != "" {
-			result, err := service.Status(ctx, command.Task)
-			if err != nil {
-				return err
-			}
-			view := newFactoryStatusView(result)
-			if command.JSON {
-				return commands.WriteJSON(stdout, view)
-			}
-			_, err = fmt.Fprintf(stdout, "factory_lane=%t trigger=%s autonomy=%s phase=%s known_phases=%s work_item=%s status=%s\n", view.FactoryLane, view.Trigger, view.Autonomy, view.Phase, strings.Join(view.KnownPhases, ","), view.WorkItem.Key, view.WorkItem.Status)
-			return err
-		}
-		floor, err := engine.FloorStatus(ctx)
-		if err != nil {
-			return err
-		}
-		if command.JSON {
-			return commands.WriteJSON(stdout, floor)
-		}
-		_, err = fmt.Fprintf(stdout, "active=%d queued=%d waiting=%d failed=%d closed=%d\n", floor.ActiveCount, floor.QueuedCount, floor.WaitingCount, floor.FailedCount, floor.ClosedCount)
-		for stage, count := range floor.StageBreakdown {
-			_, _ = fmt.Fprintf(stdout, "  stage=%s count=%d\n", stage, count)
-		}
-		return err
-	case "merge-gate":
-		result, err := service.EvaluateMergeGate(ctx, command.Task)
-		if err != nil {
-			return err
-		}
-		view := newFactoryMergeGateView(result)
-		if command.JSON {
-			return commands.WriteJSON(stdout, view)
-		}
-		_, err = fmt.Fprintf(stdout, "factory_lane=true merge_gate=passed merged=%t phase=%s pr_handoff_id=%d deploy_handoff_id=%s\n", view.Merged, view.Phase, view.PullRequestHandoff.ID, view.DeployHandoffID)
-		return err
-	case "pause":
-		if err := engine.Pause(ctx); err != nil {
-			return err
-		}
-		_, err := fmt.Fprintln(stdout, "factory_paused=true")
-		return err
-	case "resume":
-		if err := engine.Resume(ctx); err != nil {
-			return err
-		}
-		_, err := fmt.Fprintln(stdout, "factory_resumed=true")
-		return err
-	case "retry":
-		runID, err := strconv.ParseInt(command.RunID, 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid run id: %w", err)
-		}
-		if err := engine.RetryRun(ctx, runID); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(stdout, "run_id=%d retried=true\n", runID)
-		return err
-	case "abort":
-		runID, err := strconv.ParseInt(command.RunID, 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid run id: %w", err)
-		}
-		if err := engine.AbortRun(ctx, runID); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(stdout, "run_id=%d aborted=true\n", runID)
-		return err
-	default:
-		_, err := fmt.Fprintln(stdout, commands.FactoryUsage)
-		return err
-	}
-}
-
-type factoryCommandView struct {
-	FactoryLane   bool                `json:"factory_lane"`
-	Trigger       string              `json:"trigger"`
-	Autonomy      string              `json:"autonomy"`
-	Phase         string              `json:"phase"`
-	KnownPhases   []string            `json:"known_phases,omitempty"`
-	LatestRunID   *int64              `json:"latest_run_id,omitempty"`
-	PRHandoffID   string              `json:"pr_handoff_id,omitempty"`
-	BlockedReason string              `json:"blocked_reason,omitempty"`
-	Created       bool                `json:"created,omitempty"`
-	WorkItem      factoryWorkItemView `json:"work_item"`
-}
-
-type factoryWorkItemView struct {
-	ID                    int64  `json:"id"`
-	Key                   string `json:"key"`
-	Status                string `json:"status"`
-	WorkKind              string `json:"work_kind,omitempty"`
-	ExecutionIntent       string `json:"execution_intent,omitempty"`
-	ExecutionIntentSource string `json:"execution_intent_source,omitempty"`
-}
-
-type factoryMergeGateView struct {
-	FactoryLane        bool                          `json:"factory_lane"`
-	MergeGate          string                        `json:"merge_gate"`
-	Merged             bool                          `json:"merged"`
-	Phase              string                        `json:"phase"`
-	CommitSHA          string                        `json:"commit_sha,omitempty"`
-	URL                string                        `json:"url,omitempty"`
-	DeployHandoffID    string                        `json:"deploy_handoff_id,omitempty"`
-	WorkItem           factoryWorkItemView           `json:"work_item"`
-	PullRequestHandoff factoryPullRequestHandoffView `json:"pull_request_handoff"`
-}
-
-type factoryPullRequestHandoffView struct {
-	ID     int64  `json:"id"`
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
-	URL    string `json:"url"`
-}
-
-func newFactoryAdmissionView(result factorysvc.AdmissionResult) factoryCommandView {
-	return factoryCommandView{
-		FactoryLane: true,
-		Trigger:     result.Trigger,
-		Autonomy:    result.Autonomy,
-		Phase:       result.Phase,
-		Created:     result.Created,
-		WorkItem:    newFactoryWorkItemView(result.Task),
-	}
-}
-
-func newFactoryStatusView(result factorysvc.StatusResult) factoryCommandView {
-	return factoryCommandView{
-		FactoryLane:   true,
-		Trigger:       result.Trigger,
-		Autonomy:      result.Autonomy,
-		Phase:         result.Phase,
-		KnownPhases:   append([]string(nil), result.KnownPhases...),
-		LatestRunID:   result.LatestRunID,
-		PRHandoffID:   result.PRHandoffID,
-		BlockedReason: result.BlockedReason,
-		WorkItem:      newFactoryWorkItemView(result.Task),
-	}
-}
-
-func newFactoryWorkItemView(task sqlite.Task) factoryWorkItemView {
-	return factoryWorkItemView{
-		ID:                    task.ID,
-		Key:                   task.Key,
-		Status:                task.Status,
-		WorkKind:              task.WorkKind,
-		ExecutionIntent:       task.ExecutionIntent,
-		ExecutionIntentSource: task.ExecutionIntentSource,
-	}
-}
-
-func newFactoryMergeGateView(result factorysvc.MergeGateResult) factoryMergeGateView {
-	return factoryMergeGateView{
-		FactoryLane:     true,
-		MergeGate:       "passed",
-		Merged:          result.Merged,
-		Phase:           result.Phase,
-		CommitSHA:       result.CommitSHA,
-		URL:             result.URL,
-		DeployHandoffID: result.DeployHandoffID,
-		WorkItem:        newFactoryWorkItemView(result.Task),
-		PullRequestHandoff: factoryPullRequestHandoffView{
-			ID:     result.Handoff.ID,
-			Repo:   result.Handoff.Repo,
-			Number: result.Handoff.Number,
-			URL:    result.Handoff.URL,
-		},
+		Now: time.Now,
 	}
 }
 
@@ -716,16 +481,6 @@ func runRepl(ctx context.Context, app bootstrap.App, stdin io.Reader, stdout io.
 	return nil
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func runOverview(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
 	jsonOutput, remaining, err := consumeJSONFlag(args)
 	if err != nil {
@@ -767,9 +522,13 @@ func runOverview(ctx context.Context, app bootstrap.App, args []string, stdout i
 func overviewRuntimeStatus(ctx context.Context, app bootstrap.App) (string, string) {
 	health := healthsvc.Service{DB: app.Store.DB()}
 	registryHealthy := len(app.RegistryDiagnostics) == 0
-	report, ready, err := health.Readiness(ctx, registryHealthy)
+	report, err := health.Doctor(ctx, registryHealthy)
 	if err != nil {
 		return "unknown", "unknown"
+	}
+	_, ready, err := health.Readiness(ctx, registryHealthy)
+	if err != nil {
+		return "unknown", string(report.Status)
 	}
 	if ready {
 		return "ready", string(report.Status)
@@ -791,15 +550,14 @@ type capabilityShowView struct {
 }
 
 type capabilityCardView struct {
-	ID       string                    `json:"id"`
-	Kind     string                    `json:"kind"`
-	Name     string                    `json:"name,omitempty"`
-	Title    string                    `json:"title,omitempty"`
-	Version  string                    `json:"version"`
-	Scope    string                    `json:"scope,omitempty"`
-	Summary  string                    `json:"summary,omitempty"`
-	Status   string                    `json:"status,omitempty"`
-	Curation registry.CurationMetadata `json:"curation,omitempty"`
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Name    string `json:"name,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Version string `json:"version"`
+	Scope   string `json:"scope,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	Status  string `json:"status,omitempty"`
 }
 
 type capabilityDescriptorView struct {
@@ -821,7 +579,6 @@ type capabilityDescriptorView struct {
 	Scopes         []string                       `json:"scopes,omitempty"`
 	Tags           []string                       `json:"tags,omitempty"`
 	Owners         []string                       `json:"owners,omitempty"`
-	Curation       registry.CurationMetadata      `json:"curation,omitempty"`
 	Source         capabilityDescriptorSourceView `json:"source,omitempty"`
 }
 
@@ -880,15 +637,12 @@ func runCapabilities(ctx context.Context, app bootstrap.App, args []string, stdo
 }
 
 func runCapabilitiesList(gateway *capabilities.Gateway, args []string, stdout io.Writer) error {
-	jsonOutput, kind, scope, curated, err := parseCapabilitiesListArgs(args)
+	jsonOutput, kind, scope, err := parseCapabilitiesListArgs(args)
 	if err != nil {
 		return err
 	}
 
 	cards := gateway.ListCapabilities(kind, scope)
-	if curated {
-		cards = gateway.ListCuratedCapabilities(kind, scope)
-	}
 	view := capabilityListView{
 		Source:       capabilityCommandSource,
 		PluginModel:  capabilityPluginModel,
@@ -943,53 +697,47 @@ func runCapabilitiesShow(gateway *capabilities.Gateway, args []string, stdout io
 	return err
 }
 
-func parseCapabilitiesListArgs(args []string) (bool, registry.Kind, string, bool, error) {
+func parseCapabilitiesListArgs(args []string) (bool, registry.Kind, string, error) {
 	jsonOutput := false
 	kind := registry.KindUnknown
 	scope := ""
-	curated := false
 	for index := 0; index < len(args); index++ {
 		switch args[index] {
 		case "--json":
 			if jsonOutput {
-				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --json flag")
+				return false, registry.KindUnknown, "", fmt.Errorf("duplicate --json flag")
 			}
 			jsonOutput = true
-		case "--curated":
-			if curated {
-				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --curated flag")
-			}
-			curated = true
 		case "--kind":
 			if kind != registry.KindUnknown {
-				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --kind flag")
+				return false, registry.KindUnknown, "", fmt.Errorf("duplicate --kind flag")
 			}
 			if index+1 >= len(args) {
-				return false, registry.KindUnknown, "", false, fmt.Errorf("--kind requires a value")
+				return false, registry.KindUnknown, "", fmt.Errorf("--kind requires a value")
 			}
 			parsed, err := parseCapabilityKind(args[index+1])
 			if err != nil {
-				return false, registry.KindUnknown, "", false, err
+				return false, registry.KindUnknown, "", err
 			}
 			kind = parsed
 			index++
 		case "--scope":
 			if scope != "" {
-				return false, registry.KindUnknown, "", false, fmt.Errorf("duplicate --scope flag")
+				return false, registry.KindUnknown, "", fmt.Errorf("duplicate --scope flag")
 			}
 			if index+1 >= len(args) {
-				return false, registry.KindUnknown, "", false, fmt.Errorf("--scope requires a value")
+				return false, registry.KindUnknown, "", fmt.Errorf("--scope requires a value")
 			}
 			scope = strings.TrimSpace(args[index+1])
 			if scope == "" {
-				return false, registry.KindUnknown, "", false, fmt.Errorf("--scope requires a value")
+				return false, registry.KindUnknown, "", fmt.Errorf("--scope requires a value")
 			}
 			index++
 		default:
-			return false, registry.KindUnknown, "", false, fmt.Errorf("%s", capabilitiesUsage)
+			return false, registry.KindUnknown, "", fmt.Errorf("%s", capabilitiesUsage)
 		}
 	}
-	return jsonOutput, kind, scope, curated, nil
+	return jsonOutput, kind, scope, nil
 }
 
 func parseCapabilitiesShowArgs(args []string) (string, string, bool, error) {
@@ -1076,15 +824,14 @@ func resolveCLICapabilityDescriptor(gateway *capabilities.Gateway, id, version s
 
 func capabilityCardToView(card capabilities.CapabilityCard) capabilityCardView {
 	return capabilityCardView{
-		ID:       card.ID,
-		Kind:     string(card.Kind),
-		Name:     card.Name,
-		Title:    card.Title,
-		Version:  card.Version,
-		Scope:    card.Scope,
-		Summary:  card.Summary,
-		Status:   card.Status,
-		Curation: card.Curation,
+		ID:      card.ID,
+		Kind:    string(card.Kind),
+		Name:    card.Name,
+		Title:   card.Title,
+		Version: card.Version,
+		Scope:   card.Scope,
+		Summary: card.Summary,
+		Status:  card.Status,
 	}
 }
 
@@ -1130,10 +877,9 @@ func capabilityDescriptorToView(descriptor capabilities.Descriptor) capabilityDe
 			Ref:  descriptor.Implementation.Ref,
 			Path: descriptor.Implementation.Path,
 		},
-		Scopes:   append([]string(nil), descriptor.Scopes...),
-		Tags:     append([]string(nil), descriptor.Tags...),
-		Owners:   append([]string(nil), descriptor.Owners...),
-		Curation: descriptor.Curation,
+		Scopes: append([]string(nil), descriptor.Scopes...),
+		Tags:   append([]string(nil), descriptor.Tags...),
+		Owners: append([]string(nil), descriptor.Owners...),
 		Source: capabilityDescriptorSourceView{
 			Path:         descriptor.Source.Path,
 			RelativePath: descriptor.Source.RelativePath,
@@ -1219,7 +965,7 @@ func runDoctor(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 		return err
 	}
 
-	report, _, err := newHealthService(app, healthsvc.DefaultConfig(), cfg).Readiness(ctx, len(app.RegistryDiagnostics) == 0)
+	report, err := newHealthService(app, healthsvc.DefaultConfig(), cfg).Doctor(ctx, len(app.RegistryDiagnostics) == 0)
 	if err != nil {
 		return err
 	}
@@ -1256,7 +1002,7 @@ func runRuns(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 	if len(remaining) > 0 {
 		if strings.EqualFold(remaining[0], "show") {
 			if jsonOutput || len(remaining) != 2 {
-				return fmt.Errorf(runsUsage)
+				return fmt.Errorf("usage: odin runs [--json] | odin runs show <run-id>")
 			}
 			runID, err := strconv.ParseInt(remaining[1], 10, 64)
 			if err != nil || runID <= 0 {
@@ -1273,10 +1019,7 @@ func runRuns(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 			_, err = fmt.Fprint(stdout, clirender.RenderRunDetail(detail))
 			return err
 		}
-		if strings.EqualFold(remaining[0], "routing") {
-			return runRunsRouting(ctx, app, remaining[1:], jsonOutput, stdout)
-		}
-		return fmt.Errorf(runsUsage)
+		return fmt.Errorf("usage: odin runs [--json] | odin runs show <run-id>")
 	}
 
 	state, err := loadCLIState(app)
@@ -1318,41 +1061,6 @@ func runRuns(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		}
 	}
 	return nil
-}
-
-func runRunsRouting(ctx context.Context, app bootstrap.App, args []string, jsonOutput bool, stdout io.Writer) error {
-	if len(args) != 2 {
-		return fmt.Errorf(runsUsage)
-	}
-	state, err := loadCLIState(app)
-	if err != nil {
-		return err
-	}
-	service := runs.Service{DB: app.Store.DB(), Store: app.Store}
-	var readback runs.ModelRoutingReadback
-	switch args[0] {
-	case "--run":
-		runID, err := strconv.ParseInt(args[1], 10, 64)
-		if err != nil || runID <= 0 {
-			return fmt.Errorf("run id must be a positive integer")
-		}
-		readback, err = service.ModelRoutingForRun(ctx, state.Scope, runID)
-		if err != nil {
-			return err
-		}
-	case "--task":
-		readback, err = service.ModelRoutingForTask(ctx, state.Scope, args[1])
-		if err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf(runsUsage)
-	}
-	if jsonOutput {
-		return commands.WriteJSON(stdout, readback)
-	}
-	_, err = fmt.Fprint(stdout, clirender.RenderModelRouting(readback))
-	return err
 }
 
 func runLeases(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
@@ -1423,323 +1131,6 @@ func runLeasesCleanup(ctx context.Context, app bootstrap.App, args []string, std
 	return err
 }
 
-func runProvider(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
-	if len(args) < 3 || !strings.EqualFold(args[0], "openrouter") || !strings.EqualFold(args[1], "smoke") {
-		return fmt.Errorf(openRouterSmokeUsage)
-	}
-	if manifest, ok := app.Registry.Lookup("odin-core"); ok {
-		if _, err := (projects.Service{Store: app.Store}).RegisterManagedProject(ctx, manifest); err != nil {
-			return err
-		}
-	}
-	service := openroutersmoke.Service{
-		Store:         app.Store,
-		ModelRegistry: app.ModelRegistry,
-		ProjectKey:    "odin-core",
-		Getenv:        os.Getenv,
-	}
-	switch strings.ToLower(strings.TrimSpace(args[2])) {
-	case "prepare":
-		modelKey, jsonOutput, err := parseOpenRouterSmokePrepareArgs(args[3:])
-		if err != nil {
-			return err
-		}
-		result, err := service.Prepare(ctx, openroutersmoke.PrepareParams{ModelKey: modelKey})
-		if err != nil {
-			return err
-		}
-		view := openRouterSmokePrepareView{
-			TaskID:           result.Task.ID,
-			TaskKey:          result.Task.Key,
-			PrepareRunID:     result.Run.ID,
-			ApprovalID:       result.Approval.ID,
-			Status:           result.Approval.Status,
-			ProviderKey:      openroutersmoke.ProviderKey,
-			ModelKey:         modelKeyOrDefault(modelKey),
-			ProviderModelID:  result.ProviderModelID,
-			RequestSHA256:    result.RequestSHA256,
-			NetworkAccess:    false,
-			FixtureTransport: true,
-			ApprovalRequired: true,
-			ExactRunCommand:  result.ExactRunCommand,
-			MaxOutputTokens:  result.MaxOutputTokens,
-		}
-		if jsonOutput {
-			return commands.WriteJSON(stdout, view)
-		}
-		_, err = fmt.Fprintf(stdout, "approval=%d task=%s run=%d provider=openrouter model=%s network_access=false fixture_transport=true next=\"%s\"\n", result.Approval.ID, result.Task.Key, result.Run.ID, view.ModelKey, result.ExactRunCommand)
-		return err
-	case "run":
-		parsed, err := parseOpenRouterSmokeRunArgs(args[3:])
-		if err != nil {
-			return err
-		}
-		result, err := service.Run(ctx, openroutersmoke.RunParams{
-			ApprovalID:  parsed.ApprovalID,
-			ModelKey:    parsed.ModelKey,
-			Live:        parsed.Live,
-			ConfirmLive: parsed.ConfirmLive,
-		})
-		if err != nil {
-			return err
-		}
-		view := openRouterSmokeRunView{
-			TaskID:           result.Task.ID,
-			TaskKey:          result.Task.Key,
-			RunID:            result.Run.ID,
-			ApprovalID:       result.Approval.ID,
-			Status:           result.Run.Status,
-			ProviderKey:      openroutersmoke.ProviderKey,
-			ModelKey:         modelKeyOrDefault(parsed.ModelKey),
-			ProviderModelID:  result.ProviderModelID,
-			RequestSHA256:    result.RequestSHA256,
-			ResponseID:       result.ResponseID,
-			PromptTokens:     result.PromptTokens,
-			CompletionTokens: result.OutputTokens,
-			NetworkAccess:    result.NetworkAccess,
-			FixtureTransport: false,
-			Redaction:        "applied",
-		}
-		if parsed.JSON {
-			return commands.WriteJSON(stdout, view)
-		}
-		_, err = fmt.Fprintf(stdout, "run=%d approval=%d provider=openrouter model=%s status=%s network_access=true redaction=applied\n", result.Run.ID, result.Approval.ID, view.ModelKey, result.Run.Status)
-		return err
-	case "evidence":
-		parsed, err := parseOpenRouterSmokeEvidenceArgs(args[3:])
-		if err != nil {
-			return err
-		}
-		result, err := service.Evidence(ctx, openroutersmoke.EvidenceParams{
-			ApprovalID: parsed.ApprovalID,
-			RunID:      parsed.RunID,
-		})
-		if err != nil {
-			return err
-		}
-		if parsed.JSON {
-			return commands.WriteJSON(stdout, result)
-		}
-		liveRun := "none"
-		if result.LiveRunID != nil {
-			liveRun = strconv.FormatInt(*result.LiveRunID, 10)
-		}
-		_, err = fmt.Fprintf(stdout, "approval=%d prepare_run=%d live_run=%s status=%s provider=%s model=%s network_access=%t redaction_proven=%t secret_leak_detected=%t raw_prompt_leak_detected=%t events=%d\n",
-			result.ApprovalID,
-			result.PrepareRunID,
-			liveRun,
-			result.Status,
-			result.ProviderKey,
-			result.ModelKey,
-			result.NetworkAccess,
-			result.RedactionProven,
-			result.SecretLeakDetected,
-			result.RawPromptLeakDetected,
-			result.EventCount,
-		)
-		return err
-	default:
-		return fmt.Errorf(openRouterSmokeUsage)
-	}
-}
-
-const openRouterSmokeUsage = "usage: odin provider openrouter smoke prepare --model <model-key> [--json] | odin provider openrouter smoke run --approval <approval-id> --model <model-key> --live --confirm-live-provider-call [--json] | odin provider openrouter smoke evidence (--approval <approval-id>|--run <run-id>) [--json]"
-
-type openRouterSmokePrepareView struct {
-	TaskID           int64  `json:"task_id"`
-	TaskKey          string `json:"task_key"`
-	PrepareRunID     int64  `json:"prepare_run_id"`
-	ApprovalID       int64  `json:"approval_id"`
-	Status           string `json:"status"`
-	ProviderKey      string `json:"provider_key"`
-	ModelKey         string `json:"model_key"`
-	ProviderModelID  string `json:"provider_model_id"`
-	RequestSHA256    string `json:"request_sha256"`
-	NetworkAccess    bool   `json:"network_access"`
-	FixtureTransport bool   `json:"fixture_transport"`
-	ApprovalRequired bool   `json:"approval_required"`
-	ExactRunCommand  string `json:"exact_run_command"`
-	MaxOutputTokens  int    `json:"max_output_tokens"`
-}
-
-type openRouterSmokeRunView struct {
-	TaskID           int64  `json:"task_id"`
-	TaskKey          string `json:"task_key"`
-	RunID            int64  `json:"run_id"`
-	ApprovalID       int64  `json:"approval_id"`
-	Status           string `json:"status"`
-	ProviderKey      string `json:"provider_key"`
-	ModelKey         string `json:"model_key"`
-	ProviderModelID  string `json:"provider_model_id"`
-	RequestSHA256    string `json:"request_sha256"`
-	ResponseID       string `json:"response_id"`
-	PromptTokens     int    `json:"prompt_tokens"`
-	CompletionTokens int    `json:"completion_tokens"`
-	NetworkAccess    bool   `json:"network_access"`
-	FixtureTransport bool   `json:"fixture_transport"`
-	Redaction        string `json:"redaction"`
-}
-
-type openRouterSmokeRunArgs struct {
-	ApprovalID  int64
-	ModelKey    string
-	Live        bool
-	ConfirmLive bool
-	JSON        bool
-}
-
-type openRouterSmokeEvidenceArgs struct {
-	ApprovalID int64
-	RunID      int64
-	JSON       bool
-}
-
-func parseOpenRouterSmokePrepareArgs(args []string) (string, bool, error) {
-	modelKey := "openrouter-kimi-k2-6"
-	jsonOutput := false
-	for index := 0; index < len(args); index++ {
-		switch args[index] {
-		case "--json":
-			jsonOutput = true
-		case "--model":
-			index++
-			if index >= len(args) || strings.TrimSpace(args[index]) == "" {
-				return "", false, fmt.Errorf("usage: odin provider openrouter smoke prepare --model <model-key> [--json]")
-			}
-			modelKey = strings.TrimSpace(args[index])
-		default:
-			return "", false, fmt.Errorf("unknown provider openrouter smoke prepare argument: %s", args[index])
-		}
-	}
-	return modelKey, jsonOutput, nil
-}
-
-func parseOpenRouterSmokeRunArgs(args []string) (openRouterSmokeRunArgs, error) {
-	parsed := openRouterSmokeRunArgs{ModelKey: "openrouter-kimi-k2-6"}
-	for index := 0; index < len(args); index++ {
-		switch args[index] {
-		case "--json":
-			parsed.JSON = true
-		case "--live":
-			parsed.Live = true
-		case "--confirm-live-provider-call":
-			parsed.ConfirmLive = true
-		case "--model":
-			index++
-			if index >= len(args) || strings.TrimSpace(args[index]) == "" {
-				return openRouterSmokeRunArgs{}, fmt.Errorf("usage: odin provider openrouter smoke run --approval <approval-id> --model <model-key> --live --confirm-live-provider-call [--json]")
-			}
-			parsed.ModelKey = strings.TrimSpace(args[index])
-		case "--approval":
-			index++
-			if index >= len(args) {
-				return openRouterSmokeRunArgs{}, fmt.Errorf("usage: odin provider openrouter smoke run --approval <approval-id> --model <model-key> --live --confirm-live-provider-call [--json]")
-			}
-			approvalID, err := strconv.ParseInt(args[index], 10, 64)
-			if err != nil || approvalID <= 0 {
-				return openRouterSmokeRunArgs{}, fmt.Errorf("approval id must be a positive integer")
-			}
-			parsed.ApprovalID = approvalID
-		default:
-			return openRouterSmokeRunArgs{}, fmt.Errorf("unknown provider openrouter smoke run argument: %s", args[index])
-		}
-	}
-	if parsed.ApprovalID <= 0 || !parsed.Live || !parsed.ConfirmLive {
-		return openRouterSmokeRunArgs{}, fmt.Errorf("usage: odin provider openrouter smoke run --approval <approval-id> --model <model-key> --live --confirm-live-provider-call [--json]")
-	}
-	return parsed, nil
-}
-
-func parseOpenRouterSmokeEvidenceArgs(args []string) (openRouterSmokeEvidenceArgs, error) {
-	parsed := openRouterSmokeEvidenceArgs{}
-	for index := 0; index < len(args); index++ {
-		switch args[index] {
-		case "--json":
-			parsed.JSON = true
-		case "--approval":
-			index++
-			if index >= len(args) {
-				return openRouterSmokeEvidenceArgs{}, fmt.Errorf("usage: odin provider openrouter smoke evidence (--approval <approval-id>|--run <run-id>) [--json]")
-			}
-			approvalID, err := strconv.ParseInt(args[index], 10, 64)
-			if err != nil || approvalID <= 0 {
-				return openRouterSmokeEvidenceArgs{}, fmt.Errorf("approval id must be a positive integer")
-			}
-			parsed.ApprovalID = approvalID
-		case "--run":
-			index++
-			if index >= len(args) {
-				return openRouterSmokeEvidenceArgs{}, fmt.Errorf("usage: odin provider openrouter smoke evidence (--approval <approval-id>|--run <run-id>) [--json]")
-			}
-			runID, err := strconv.ParseInt(args[index], 10, 64)
-			if err != nil || runID <= 0 {
-				return openRouterSmokeEvidenceArgs{}, fmt.Errorf("run id must be a positive integer")
-			}
-			parsed.RunID = runID
-		default:
-			return openRouterSmokeEvidenceArgs{}, fmt.Errorf("unknown provider openrouter smoke evidence argument: %s", args[index])
-		}
-	}
-	if (parsed.ApprovalID <= 0 && parsed.RunID <= 0) || (parsed.ApprovalID > 0 && parsed.RunID > 0) {
-		return openRouterSmokeEvidenceArgs{}, fmt.Errorf("usage: odin provider openrouter smoke evidence (--approval <approval-id>|--run <run-id>) [--json]")
-	}
-	return parsed, nil
-}
-
-func modelKeyOrDefault(modelKey string) string {
-	if strings.TrimSpace(modelKey) == "" {
-		return "openrouter-kimi-k2-6"
-	}
-	return strings.TrimSpace(modelKey)
-}
-
-type openRouterSmokeApprovalView struct {
-	ProviderKey      string `json:"provider_key"`
-	ModelKey         string `json:"model_key"`
-	ProviderModelID  string `json:"provider_model_id"`
-	RequestSHA256    string `json:"request_sha256"`
-	NetworkAccess    bool   `json:"network_access"`
-	FixtureTransport bool   `json:"fixture_transport"`
-	ApprovalRequired bool   `json:"approval_required"`
-	ExactRunCommand  string `json:"exact_run_command"`
-	MaxOutputTokens  int    `json:"max_output_tokens"`
-}
-
-func openRouterSmokeApprovalContext(ctx context.Context, store *sqlite.Store, approval sqlite.Approval) *openRouterSmokeApprovalView {
-	if store == nil || approval.RunID == nil {
-		return nil
-	}
-	artifacts, err := store.ListRunArtifacts(ctx, sqlite.ListRunArtifactsParams{RunID: *approval.RunID, ArtifactType: openroutersmoke.RequestType})
-	if err != nil || len(artifacts) == 0 {
-		return nil
-	}
-	var details struct {
-		ProviderKey      string `json:"provider_key"`
-		ModelKey         string `json:"model_key"`
-		ProviderModelID  string `json:"provider_model_id"`
-		RequestSHA256    string `json:"request_sha256"`
-		NetworkAccess    bool   `json:"network_access"`
-		FixtureTransport bool   `json:"fixture_transport"`
-		ApprovalRequired bool   `json:"approval_required"`
-		ExactRunCommand  string `json:"exact_run_command"`
-		MaxOutputTokens  int    `json:"max_output_tokens"`
-	}
-	if err := json.Unmarshal([]byte(artifacts[len(artifacts)-1].DetailsJSON), &details); err != nil {
-		return nil
-	}
-	return &openRouterSmokeApprovalView{
-		ProviderKey:      details.ProviderKey,
-		ModelKey:         details.ModelKey,
-		ProviderModelID:  details.ProviderModelID,
-		RequestSHA256:    details.RequestSHA256,
-		NetworkAccess:    true,
-		FixtureTransport: details.FixtureTransport,
-		ApprovalRequired: details.ApprovalRequired,
-		ExactRunCommand:  strings.Replace(details.ExactRunCommand, "<approval-id>", strconv.FormatInt(approval.ID, 10), 1),
-		MaxOutputTokens:  details.MaxOutputTokens,
-	}
-}
-
 func renderLeaseCleanupPreview(ctx context.Context, app bootstrap.App, preview worktrees.CleanupPreview, stdout io.Writer) error {
 	if len(preview.Leases) == 0 {
 		_, err := fmt.Fprintln(stdout, "no worktree leases")
@@ -1795,7 +1186,6 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 		if err != nil {
 			return err
 		}
-		smokeContext := openRouterSmokeApprovalContext(ctx, app.Store, detail.Approval)
 		if jsonOutput {
 			resolverSupport := string(detail.ResolverSupport)
 			reason := approvalOperatorReason(detail.Approval.Status, resolverSupport)
@@ -1806,21 +1196,20 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 			nextSteps := approvalOperatorNextSteps(detail.Approval.ID, detail.Approval.Status, resolverSupport)
 			onApprove := approvalOperatorOnApprove(resolverSupport)
 			return commands.WriteJSON(stdout, struct {
-				ID              int64                        `json:"id"`
-				Status          string                       `json:"status"`
-				TaskID          int64                        `json:"task_id"`
-				TaskKey         string                       `json:"task_key"`
-				TaskStatus      string                       `json:"task_status"`
-				RunID           *int64                       `json:"run_id,omitempty"`
-				DecisionBy      string                       `json:"decision_by,omitempty"`
-				Reason          string                       `json:"reason,omitempty"`
-				ResolverSupport string                       `json:"resolver_support"`
-				Source          string                       `json:"source,omitempty"`
-				Risk            string                       `json:"risk,omitempty"`
-				AllowedActions  []string                     `json:"allowed_actions,omitempty"`
-				NextSteps       string                       `json:"next_steps,omitempty"`
-				OnApprove       string                       `json:"on_approve,omitempty"`
-				OpenRouterSmoke *openRouterSmokeApprovalView `json:"openrouter_live_smoke,omitempty"`
+				ID              int64    `json:"id"`
+				Status          string   `json:"status"`
+				TaskID          int64    `json:"task_id"`
+				TaskKey         string   `json:"task_key"`
+				TaskStatus      string   `json:"task_status"`
+				RunID           *int64   `json:"run_id,omitempty"`
+				DecisionBy      string   `json:"decision_by,omitempty"`
+				Reason          string   `json:"reason,omitempty"`
+				ResolverSupport string   `json:"resolver_support"`
+				Source          string   `json:"source,omitempty"`
+				Risk            string   `json:"risk,omitempty"`
+				AllowedActions  []string `json:"allowed_actions,omitempty"`
+				NextSteps       string   `json:"next_steps,omitempty"`
+				OnApprove       string   `json:"on_approve,omitempty"`
 			}{
 				ID:              detail.Approval.ID,
 				Status:          detail.Approval.Status,
@@ -1836,7 +1225,6 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 				AllowedActions:  allowedActions,
 				NextSteps:       nextSteps,
 				OnApprove:       onApprove,
-				OpenRouterSmoke: smokeContext,
 			})
 		}
 		resolverSupport := string(detail.ResolverSupport)
@@ -1860,11 +1248,6 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 		}
 		if _, err := fmt.Fprintf(stdout, "next_steps=%s\n", approvalOperatorNextSteps(detail.Approval.ID, detail.Approval.Status, resolverSupport)); err != nil {
 			return err
-		}
-		if smokeContext != nil {
-			if _, err := fmt.Fprintf(stdout, "openrouter_live_smoke provider=%s model=%s provider_model_id=%s network_access=true request_sha256=%s max_output_tokens=%d exact_run_command=%s\n", smokeContext.ProviderKey, smokeContext.ModelKey, smokeContext.ProviderModelID, smokeContext.RequestSHA256, smokeContext.MaxOutputTokens, smokeContext.ExactRunCommand); err != nil {
-				return err
-			}
 		}
 		_, err = fmt.Fprintf(stdout, "on_approve=%s\n", approvalOperatorOnApprove(resolverSupport))
 		return err
@@ -2040,11 +1423,10 @@ func runIntake(ctx context.Context, app bootstrap.App, stdin io.Reader, args []s
 	})
 
 	jobService := jobs.Service{
-		Store:         app.Store,
-		Registry:      app.Registry,
-		ModelRegistry: app.ModelRegistry,
-		Transitions:   projects.Service{Store: app.Store},
-		Now:           time.Now,
+		Store:       app.Store,
+		Registry:    app.Registry,
+		Transitions: projects.Service{Store: app.Store},
+		Now:         time.Now,
 	}
 	task, err := jobService.CreateTaskFromActWithAction(ctx, resolved, command.Title, command.ActionKey)
 	if err != nil {
@@ -2154,17 +1536,12 @@ type rawIntakeItemListView struct {
 }
 
 type intakeProcessView struct {
-	IntakeItem     rawIntakeItemView   `json:"intake_item"`
-	Outcome        string              `json:"outcome"`
-	Classification string              `json:"classification"`
-	DedupeResult   string              `json:"dedupe_result"`
-	RoutedOutcome  string              `json:"routed_outcome"`
-	GoalID         int64               `json:"goal_id,omitempty"`
-	AutoPromoted   bool                `json:"auto_promoted,omitempty"`
-	WorkCreated    bool                `json:"work_created,omitempty"`
-	PolicyReason   string              `json:"policy_reason,omitempty"`
-	PolicyDecision string              `json:"policy_decision,omitempty"`
-	WorkItem       *reviewWorkItemView `json:"work_item,omitempty"`
+	IntakeItem     rawIntakeItemView `json:"intake_item"`
+	Outcome        string            `json:"outcome"`
+	Classification string            `json:"classification"`
+	DedupeResult   string            `json:"dedupe_result"`
+	RoutedOutcome  string            `json:"routed_outcome"`
+	GoalID         int64             `json:"goal_id,omitempty"`
 }
 
 type intakeReviewQueueView struct {
@@ -2448,13 +1825,6 @@ func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.I
 	if err != nil {
 		return err
 	}
-	var promotion *intakeAutoPromotionResult
-	if promoted, result, err := autoPromoteProcessedIntake(ctx, app, processed); err != nil {
-		return err
-	} else if result != nil {
-		processed = promoted
-		promotion = result
-	}
 	view, err := rawIntakeView(processed, true)
 	if err != nil {
 		return err
@@ -2468,14 +1838,6 @@ func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.I
 	}
 	if outcome.goalID != nil {
 		processView.GoalID = *outcome.goalID
-	}
-	if promotion != nil {
-		processView.Outcome = processed.Status
-		processView.AutoPromoted = true
-		processView.WorkCreated = promotion.WorkCreated
-		processView.PolicyReason = promotion.PolicyReason
-		processView.PolicyDecision = promotion.PolicyDecision
-		processView.WorkItem = promotion.WorkItem
 	}
 	if jsonOutput {
 		return commands.WriteJSON(stdout, processView)
@@ -2791,19 +2153,6 @@ func runIntakeReviewDecision(ctx context.Context, app bootstrap.App, command com
 					existing = loaded
 				}
 			}
-			if command.Factory && strings.TrimSpace(existing.WorkKind) != factorysvc.WorkKindFactoryLane {
-				promoted, createdNow, err := promoteAcceptedIntakeToFactoryLane(ctx, app, item)
-				if err != nil {
-					return err
-				}
-				task = &promoted
-				workCreated = createdNow
-				decision = "accepted"
-				eventType = runtimeevents.EventIntakeReviewAccepted
-				status = "accepted"
-				summary = "Draft task accepted by operator and promoted to factory lane work item"
-				break
-			}
 			task = &existing
 			workCreated = false
 			decision = "accepted"
@@ -2851,14 +2200,7 @@ func runIntakeReviewDecision(ctx context.Context, app bootstrap.App, command com
 			policyReason = policy.Reason
 			break
 		}
-		var created sqlite.Task
-		var createdNow bool
-		var err error
-		if command.Factory {
-			created, createdNow, err = promoteAcceptedIntakeToFactoryLane(ctx, app, item)
-		} else {
-			created, createdNow, err = createTaskFromReviewedIntake(ctx, app, item)
-		}
+		created, createdNow, err := createTaskFromReviewedIntake(ctx, app, item)
 		if err != nil {
 			return err
 		}
@@ -3034,13 +2376,6 @@ type intakePromotionPolicyDecision struct {
 	Reason           string
 }
 
-type intakeAutoPromotionResult struct {
-	WorkCreated    bool
-	PolicyReason   string
-	PolicyDecision string
-	WorkItem       *reviewWorkItemView
-}
-
 func intakePromotionPolicy(item sqlite.IntakeItem) intakePromotionPolicyDecision {
 	intent := intakeExecutionIntentForTask(item)
 	switch intent.ExecutionIntent {
@@ -3066,82 +2401,6 @@ func intakePromotionPolicy(item sqlite.IntakeItem) intakePromotionPolicyDecision
 		ApprovalRequired: false,
 		Decision:         "direct_work_allowed",
 		Reason:           "low_risk_review_acceptance",
-	}
-}
-
-func autoPromoteProcessedIntake(ctx context.Context, app bootstrap.App, item sqlite.IntakeItem) (sqlite.IntakeItem, *intakeAutoPromotionResult, error) {
-	notes, err := intakeNotesFromItem(item)
-	if err != nil {
-		return item, nil, err
-	}
-	if !shouldAutoPromoteProcessedIntake(item, notes) {
-		return item, nil, nil
-	}
-	policy := intakePromotionPolicy(item)
-	if policy.ApprovalRequired {
-		return item, nil, nil
-	}
-	created, createdNow, err := createTaskFromReviewedIntake(ctx, app, item)
-	if err != nil {
-		return item, nil, err
-	}
-	policyDecision := "direct_work_allowed"
-	policyReason := "low_risk_autonomous_intake"
-	review := intakeReviewDecision{
-		Decision:       "auto_accepted",
-		WorkCreated:    createdNow,
-		PolicyDecision: policyDecision,
-		PolicyReason:   policyReason,
-		WorkItem:       &intakeReviewWork{ID: created.ID, Key: created.Key, Status: created.Status},
-	}
-	notes.Review = &review
-	notesJSON, err := json.Marshal(notes)
-	if err != nil {
-		return item, nil, err
-	}
-	workItemID := created.ID
-	updated, err := app.Store.ReviewIntakeItem(ctx, sqlite.ReviewIntakeItemParams{
-		ID:             item.ID,
-		Status:         "accepted",
-		Summary:        "Low-risk intake auto-promoted to real work item",
-		RoutingNotes:   string(notesJSON),
-		EventType:      runtimeevents.EventIntakeReviewAccepted,
-		Decision:       "auto_accepted",
-		WorkCreated:    createdNow,
-		PolicyDecision: policyDecision,
-		PolicyReason:   policyReason,
-		WorkItemID:     &workItemID,
-		WorkItemKey:    created.Key,
-	})
-	if err != nil {
-		return item, nil, err
-	}
-	return updated, &intakeAutoPromotionResult{
-		WorkCreated:    createdNow,
-		PolicyReason:   policyReason,
-		PolicyDecision: policyDecision,
-		WorkItem:       &reviewWorkItemView{ID: created.ID, Key: created.Key, Status: created.Status},
-	}, nil
-}
-
-func shouldAutoPromoteProcessedIntake(item sqlite.IntakeItem, notes intakeProcessingNotes) bool {
-	if item.Status != "review_required" || item.Scope != "project" || strings.TrimSpace(item.ScopeKey) == "" {
-		return false
-	}
-	if notes.Routing.SkillInvocation != nil {
-		return false
-	}
-	if !isAcceptableIntakeDraftArtifact(notes.DraftArtifact) || isDraftGoalArtifact(notes.DraftArtifact) {
-		return false
-	}
-	if strings.TrimSpace(notes.Routing.ExecutionIntent) != "read_only" {
-		return false
-	}
-	switch strings.TrimSpace(notes.Routing.Outcome) {
-	case "draft_task", "draft_idea", "draft_research", "draft_incident_review", "draft_routine", "draft_follow_up":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -4393,12 +3652,9 @@ func runGoal(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		if err != nil {
 			return err
 		}
+		view := newGoalView(goal)
 		if command.JSON {
-			envelope, err := newGoalEnvelopeWithEvidence(ctx, app.Store, goal)
-			if err != nil {
-				return err
-			}
-			return commands.WriteJSON(stdout, envelope)
+			return commands.WriteJSON(stdout, commands.GoalEnvelope{Goal: view})
 		}
 		_, err = fmt.Fprintf(stdout, "goal=%d status=%s title=%q\n", goal.ID, goal.Status, goal.Title)
 		return err
@@ -4445,7 +3701,7 @@ func runGoal(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		if command.JSON {
 			return commands.WriteJSON(stdout, result)
 		}
-		_, err = fmt.Fprintf(stdout, "observed=%d planned=%d started=%d blocked=%d skipped=%d\n", result.Observed, result.Planned, result.Started, result.Blocked, result.Skipped)
+		_, err = fmt.Fprintf(stdout, "observed=%d started=%d blocked=%d skipped=%d\n", result.Observed, result.Started, result.Blocked, result.Skipped)
 		return err
 	default:
 		return fmt.Errorf(commands.GoalUsage)
@@ -4463,35 +3719,6 @@ func newGoalView(goal sqlite.Goal) commands.GoalView {
 		CurrentRunID: goal.CurrentRunID,
 		CreatedAt:    goal.CreatedAt,
 		UpdatedAt:    goal.UpdatedAt,
-	}
-}
-
-func newGoalEnvelopeWithEvidence(ctx context.Context, store *sqlite.Store, goal sqlite.Goal) (commands.GoalEnvelope, error) {
-	evidence, err := store.ListGoalEvidence(ctx, sqlite.ListGoalEvidenceParams{GoalID: goal.ID})
-	if err != nil {
-		return commands.GoalEnvelope{}, err
-	}
-	view := commands.GoalEnvelope{
-		Goal:     newGoalView(goal),
-		Evidence: make([]commands.GoalEvidenceView, 0, len(evidence)),
-	}
-	for _, item := range evidence {
-		view.Evidence = append(view.Evidence, newGoalEvidenceView(item))
-	}
-	return view, nil
-}
-
-func newGoalEvidenceView(evidence sqlite.GoalEvidence) commands.GoalEvidenceView {
-	return commands.GoalEvidenceView{
-		ID:           evidence.ID,
-		GoalID:       evidence.GoalID,
-		GoalRunID:    evidence.GoalRunID,
-		EvidenceType: evidence.EvidenceType,
-		Summary:      evidence.Summary,
-		URI:          evidence.URI,
-		PayloadJSON:  []byte(evidence.PayloadJSON),
-		CreatedBy:    evidence.CreatedBy,
-		CreatedAt:    evidence.CreatedAt,
 	}
 }
 
@@ -4858,7 +4085,12 @@ func runCompanion(ctx context.Context, app bootstrap.App, args []string, stdout 
 			RequestedBy:   "companion:" + companion.Key,
 			CompanionID:   companion.ID,
 			Intent:        command.Intent,
-			Inputs:        companionDelegateInputs(command),
+			Inputs: map[string]string{
+				"portal_track": command.PortalTrack,
+				"surface":      command.Surface,
+				"goal":         command.Goal,
+				"intent":       command.Intent,
+			},
 		})
 		if err != nil {
 			return err
@@ -4879,30 +4111,6 @@ func runCompanion(ctx context.Context, app bootstrap.App, args []string, stdout 
 	default:
 		return fmt.Errorf("unsupported companion subcommand: %s", command.Name)
 	}
-}
-
-func runTeam(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
-	_, err := commands.ParseTeam(args)
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("team tasks are not yet supported")
-}
-
-func companionDelegateInputs(command commands.CompanionCommand) map[string]string {
-	inputs := map[string]string{
-		"portal_track": command.PortalTrack,
-		"surface":      command.Surface,
-		"goal":         command.Goal,
-		"intent":       command.Intent,
-	}
-	if inputs["project_key"] == "" {
-		inputs["project_key"] = command.PortalTrack
-	}
-	if inputs["launch_objective"] == "" {
-		inputs["launch_objective"] = firstNonEmpty(command.Goal, command.Surface)
-	}
-	return inputs
 }
 
 func companionDelegationListView(ctx context.Context, store *sqlite.Store, resolved cliscope.Resolution) (commands.CompanionDelegationListView, error) {
@@ -5740,7 +4948,6 @@ func runSchedulerTick(ctx context.Context, app bootstrap.App, args []string, std
 			RegistryRoot:    filepath.Join(app.RepoRoot, "registry"),
 			ExecutorCatalog: app.Executors,
 			HealthConfig:    healthsvc.DefaultConfig(),
-			ExecutorKeys:    enabledExecutorKeys(app.ExecutorConfig),
 			Now:             func() time.Time { return now },
 		}).RunCycle(ctx)
 		if err != nil {
@@ -5920,6 +5127,14 @@ func runStatus(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 		return fmt.Errorf("usage: odin status [--json]")
 	}
 
+	snapshot, err := conversationsvc.Service{
+		DB:             app.Store.DB(),
+		StalledTimeout: 30 * time.Minute,
+	}.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+
 	summary, err := newHealthService(app, healthsvc.DefaultConfig(), cfg).Summary(ctx, len(app.RegistryDiagnostics) == 0)
 	if err != nil {
 		return err
@@ -5938,20 +5153,6 @@ func runStatus(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 	}
 	workerDispatch := healthsvc.NewWorkerDispatchStatus(ready, runtimeStatus, readinessReport.Status)
 
-	snapshotCtx, cancelSnapshot := context.WithTimeout(ctx, 5*time.Second)
-	defer cancelSnapshot()
-	snapshot, err := conversationsvc.Service{
-		DB:             app.Store.DB(),
-		StalledTimeout: 30 * time.Minute,
-	}.Snapshot(snapshotCtx)
-	statusSnapshotError := ""
-	if err != nil && jsonOutput {
-		statusSnapshotError = err.Error()
-		snapshot = conversationsvc.Snapshot{GeneratedAt: time.Now().UTC()}
-	} else if err != nil {
-		return err
-	}
-
 	if jsonOutput {
 		companionSwarmCounts := struct {
 			Active  int `json:"active"`
@@ -5969,11 +5170,10 @@ func runStatus(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(map[string]any{
-			"health":                       string(readinessReport.Status),
+			"health":                       string(summary.Status),
 			"pending_approvals":            len(snapshot.ApprovalsWaiting),
 			"registry_healthy":             summary.RegistryHealthy,
 			"generated_at":                 snapshot.GeneratedAt,
-			"status_snapshot_error":        statusSnapshotError,
 			"approvals_waiting":            snapshot.ApprovalsWaiting,
 			"stalled_runs":                 snapshot.StalledRuns,
 			"active_runs":                  snapshot.ActiveRuns,
@@ -5987,7 +5187,7 @@ func runStatus(ctx context.Context, app bootstrap.App, cfg appconfig.Config, arg
 
 	companionSwarmCount := len(snapshot.CompanionSwarms)
 	_, err = fmt.Fprintf(stdout, "health=%s pending_approvals=%d stalled_runs=%d active_runs=%d project_transitions=%d companion_swarms=%d registry_healthy=%t worker_dispatch=%s dry_run=%t read_only=%t\n",
-		readinessReport.Status,
+		summary.Status,
 		len(snapshot.ApprovalsWaiting),
 		len(snapshot.StalledRuns),
 		len(snapshot.ActiveRuns),
@@ -6022,7 +5222,7 @@ func runTransition(ctx context.Context, app bootstrap.App, args []string, stdout
 }
 
 func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
-	command, err := commands.ParseTask(args)
+	command, err := clicommands.ParseTask(args)
 	if err != nil {
 		return err
 	}
@@ -6050,7 +5250,7 @@ func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 	}
 
 	if command.Name == "create" {
-		return commands.WriteJSON(stdout, commands.TaskCreateView{
+		return clicommands.WriteJSON(stdout, clicommands.TaskCreateView{
 			ID:     task.ID,
 			Key:    task.Key,
 			Status: task.Status,
@@ -6074,14 +5274,14 @@ func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		return err
 	}
 
-	return commands.WriteJSON(stdout, commands.TaskRunView{
-		Task: commands.TaskCreateView{
+	return clicommands.WriteJSON(stdout, clicommands.TaskRunView{
+		Task: clicommands.TaskCreateView{
 			ID:     task.ID,
 			Key:    task.Key,
 			Status: task.Status,
 			Scope:  task.Scope,
 		},
-		Run: &commands.TaskRunResultView{
+		Run: &clicommands.TaskRunResultView{
 			ID:       run.ID,
 			Executor: run.Executor,
 			Status:   run.Status,
@@ -6110,7 +5310,6 @@ func newJobService(app bootstrap.App) servedJobService {
 			Registry:           app.Registry,
 			Executors:          app.Executors,
 			ExecutorConfig:     app.ExecutorConfig,
-			ModelRegistry:      app.ModelRegistry,
 			PromptRenderer:     app.PromptRenderer,
 			PromptTemplateName: app.PromptTemplateName,
 			Transitions:        projects.Service{Store: app.Store},
@@ -6120,10 +5319,6 @@ func newJobService(app bootstrap.App) servedJobService {
 				WorktreeRoot: worktrees.DefaultRoot(),
 			},
 			Now: time.Now,
-			SkillInvocations: skillInvocationTaskRunner{
-				app:     app,
-				service: newSkillService(app, nil),
-			},
 		},
 		Supervisor: supervision.Service{
 			Store: app.Store,
@@ -6208,7 +5403,6 @@ func newShell(app bootstrap.App, nowOverride ...func() time.Time) (*repl.Shell, 
 		SessionStore:        app.SessionStore,
 		CommandService:      servedCommandService{app: app},
 		ExecutorConfig:      app.ExecutorConfig,
-		ModelRegistry:       app.ModelRegistry,
 		Executors:           app.Executors,
 		ReviewQueueProjection: func(ctx context.Context) (reviewqueue.Projection, error) {
 			return readReviewQueueProjection(ctx, app)
@@ -6293,16 +5487,11 @@ func runtimeEnv() map[string]string {
 	fileEnv := runtimeEnvFile()
 	applyRuntimeEnvDefaults(fileEnv)
 	return map[string]string{
-		"ODIN_ROOT":                       runtimeEnvValue(fileEnv, "ODIN_ROOT"),
-		"ODIN_HTTP_ADDR":                  runtimeEnvValue(fileEnv, "ODIN_HTTP_ADDR"),
-		"ODIN_ADMIN_TOKEN":                runtimeEnvValue(fileEnv, "ODIN_ADMIN_TOKEN"),
-		"ODIN_NOW":                        runtimeEnvValue(fileEnv, "ODIN_NOW"),
-		"ODIN_MEDIA_CONFIG":               runtimeEnvValue(fileEnv, "ODIN_MEDIA_CONFIG"),
-		"ODIN_EMAIL_ACTION_SECRET":        runtimeEnvValue(fileEnv, "ODIN_EMAIL_ACTION_SECRET"),
-		"ODIN_EMAIL_ACTION_BASE_URL":      runtimeEnvValue(fileEnv, "ODIN_EMAIL_ACTION_BASE_URL"),
-		"ODIN_EMAIL_ACTION_RECIPIENT":     runtimeEnvValue(fileEnv, "ODIN_EMAIL_ACTION_RECIPIENT"),
-		"ODIN_EMAIL_ACTION_SENDMAIL_PATH": runtimeEnvValue(fileEnv, "ODIN_EMAIL_ACTION_SENDMAIL_PATH"),
-		"ODIN_EMAIL_ACTION_FROM":          runtimeEnvValue(fileEnv, "ODIN_EMAIL_ACTION_FROM"),
+		"ODIN_ROOT":         runtimeEnvValue(fileEnv, "ODIN_ROOT"),
+		"ODIN_HTTP_ADDR":    runtimeEnvValue(fileEnv, "ODIN_HTTP_ADDR"),
+		"ODIN_ADMIN_TOKEN":  runtimeEnvValue(fileEnv, "ODIN_ADMIN_TOKEN"),
+		"ODIN_NOW":          runtimeEnvValue(fileEnv, "ODIN_NOW"),
+		"ODIN_MEDIA_CONFIG": runtimeEnvValue(fileEnv, "ODIN_MEDIA_CONFIG"),
 	}
 }
 
@@ -6320,11 +5509,6 @@ func applyRuntimeEnvDefaults(fileEnv map[string]string) {
 		"ODIN_ADMIN_TOKEN",
 		"ODIN_NOW",
 		"ODIN_MEDIA_CONFIG",
-		"ODIN_EMAIL_ACTION_SECRET",
-		"ODIN_EMAIL_ACTION_BASE_URL",
-		"ODIN_EMAIL_ACTION_RECIPIENT",
-		"ODIN_EMAIL_ACTION_SENDMAIL_PATH",
-		"ODIN_EMAIL_ACTION_FROM",
 		"ODIN_PROJECTS_OVERLAY",
 		"ODIN_CODEX_DRIVER",
 	} {
@@ -6405,11 +5589,6 @@ func runtimeEnvKeyAllowed(key string) bool {
 		"ODIN_ADMIN_TOKEN",
 		"ODIN_NOW",
 		"ODIN_MEDIA_CONFIG",
-		"ODIN_EMAIL_ACTION_SECRET",
-		"ODIN_EMAIL_ACTION_BASE_URL",
-		"ODIN_EMAIL_ACTION_RECIPIENT",
-		"ODIN_EMAIL_ACTION_SENDMAIL_PATH",
-		"ODIN_EMAIL_ACTION_FROM",
 		"ODIN_PROJECTS_OVERLAY",
 		"ODIN_CODEX_DRIVER":
 		return true
@@ -6909,7 +6088,6 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		Registry:           app.Registry,
 		Executors:          app.Executors,
 		ExecutorConfig:     app.ExecutorConfig,
-		ModelRegistry:      app.ModelRegistry,
 		PromptRenderer:     app.PromptRenderer,
 		PromptTemplateName: app.PromptTemplateName,
 		Transitions:        projects.Service{Store: app.Store},
@@ -6921,10 +6099,6 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		},
 		ShutdownRequested: &shutdownRequested,
 		Now:               now,
-		SkillInvocations: skillInvocationTaskRunner{
-			app:     app,
-			service: newSkillService(app, logger),
-		},
 	}
 	followUpService := followups.Service{Store: app.Store, Now: now}
 	recoveryService := recovery.Service{
@@ -6932,7 +6106,6 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		RegistryRoot:      filepath.Join(app.RepoRoot, "registry"),
 		ExecutorCatalog:   app.Executors,
 		HealthConfig:      healthsvc.DefaultConfig(),
-		ExecutorKeys:      enabledExecutorKeys(app.ExecutorConfig),
 		Logger:            logger,
 		ShutdownRequested: &shutdownRequested,
 	}
@@ -6998,19 +6171,14 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 			Gateway:    newServeCapabilityGateway(app),
 			AdminToken: cfg.AdminToken,
 			Fallback: apihttp.NewOperationalHandler(apihttp.Dependencies{
-				Health:               healthService,
-				Metrics:              metricsService,
-				Store:                app.Store,
-				ReadModels:           app.Store.DB(),
-				RegistryHealthy:      healthDeps.RegistryHealthy,
-				RegistrySnapshot:     app.RegistrySnapshot,
-				Registry:             app.Registry,
-				Now:                  now,
-				EmailActionSecret:    cfg.EmailActionSecret,
-				EmailActionBaseURL:   cfg.Service.EmailActions.BaseURL,
-				EmailActionRecipient: cfg.Service.EmailActions.Recipient,
-				EmailActionFrom:      cfg.Service.EmailActions.From,
-				EmailActionSendmail:  cfg.Service.EmailActions.SendmailPath,
+				Health:           healthService,
+				Metrics:          metricsService,
+				Store:            app.Store,
+				ReadModels:       app.Store.DB(),
+				RegistryHealthy:  healthDeps.RegistryHealthy,
+				RegistrySnapshot: app.RegistrySnapshot,
+				Registry:         app.Registry,
+				Now:              now,
 				Tmux: apihttp.WorkspaceTmuxStatusProvider{
 					Workspaces: coreworkspace.Service{
 						Store:    app.Store,
@@ -7413,6 +6581,9 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 		markRuntimeDegraded(ctx, deps, logger, "runtime heartbeat failed", err)
 		return
 	}
+	if _, err := deps.Notifications.RoutePendingEvents(ctx); err != nil {
+		logBackgroundError(logger, "notifications", err)
+	}
 
 	report, safeToDispatch, err := deps.Health.DispatchReport(ctx, deps.RegistryHealthy)
 	if err != nil {
@@ -7453,23 +6624,12 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 		}
 		setImmediateNotReady(deps.Health, false)
 		clearNotReadyFlag(logger, deps.RuntimeRoot)
-		routePendingNotifications(ctx, deps, logger)
 		return
 	}
 
 	setImmediateNotReady(deps.Health, true)
 	writeNotReadyFlag(logger, deps.RuntimeRoot, fmt.Sprintf("dispatch paused: %s", report.Status))
 	markRuntimeDegraded(ctx, deps, logger, fmt.Sprintf("dispatch paused: %s", report.Status), nil)
-	routePendingNotifications(ctx, deps, logger)
-}
-
-func routePendingNotifications(ctx context.Context, deps healthLoopDeps, logger *logs.Logger) {
-	if deps.Notifications == nil {
-		return
-	}
-	if _, err := deps.Notifications.RoutePendingEvents(ctx); err != nil {
-		logBackgroundError(logger, "notifications", err)
-	}
 }
 
 func markRuntimeDegraded(ctx context.Context, deps healthLoopDeps, logger *logs.Logger, reason string, cause error) {
@@ -7892,4 +7052,33 @@ func runVerifyBackup(ctx context.Context, service appbackup.Service, args []stri
 
 func isHelpArgs(args []string) bool {
 	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
+}
+
+func newGoalEnvelopeWithEvidence(ctx context.Context, store *sqlite.Store, goal sqlite.Goal) (commands.GoalEnvelope, error) {
+	evidence, err := store.ListGoalEvidence(ctx, sqlite.ListGoalEvidenceParams{GoalID: goal.ID})
+	if err != nil {
+		return commands.GoalEnvelope{}, err
+	}
+	view := commands.GoalEnvelope{
+		Goal:     newGoalView(goal),
+		Evidence: make([]commands.GoalEvidenceView, 0, len(evidence)),
+	}
+	for _, item := range evidence {
+		view.Evidence = append(view.Evidence, newGoalEvidenceView(item))
+	}
+	return view, nil
+}
+
+func newGoalEvidenceView(evidence sqlite.GoalEvidence) commands.GoalEvidenceView {
+	return commands.GoalEvidenceView{
+		ID:           evidence.ID,
+		GoalID:       evidence.GoalID,
+		GoalRunID:    evidence.GoalRunID,
+		EvidenceType: evidence.EvidenceType,
+		Summary:      evidence.Summary,
+		URI:          evidence.URI,
+		PayloadJSON:  []byte(evidence.PayloadJSON),
+		CreatedBy:    evidence.CreatedBy,
+		CreatedAt:    evidence.CreatedAt,
+	}
 }
