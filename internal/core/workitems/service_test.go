@@ -662,7 +662,6 @@ func mustQueueWorkItemTask(t *testing.T, ctx context.Context, service Service, p
 	return task
 }
 
-
 func TestQueueDelegatedChildCopiesAcceptanceCriteria(t *testing.T) {
 	t.Parallel()
 

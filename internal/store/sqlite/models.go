@@ -1855,7 +1855,6 @@ type TeamProfile struct {
 	Members           []TeamMemberProfile `yaml:"members"`
 }
 
-
 type Snapshot struct {
 	ID           int64
 	SnapshotKey  string
@@ -1900,12 +1899,12 @@ type ListSnapshotsParams struct {
 }
 
 type SnapshotEvent struct {
-	ID         int64
-	SnapshotID int64
-	EventType  string
-	Actor      string
+	ID          int64
+	SnapshotID  int64
+	EventType   string
+	Actor       string
 	PayloadJSON string
-	OccurredAt time.Time
+	OccurredAt  time.Time
 }
 
 type CreateSnapshotEventParams struct {

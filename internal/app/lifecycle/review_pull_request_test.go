@@ -33,15 +33,15 @@ func TestRunPullRequestReviewRecordsSnapshot(t *testing.T) {
 	}
 
 	handoff, err := store.UpsertPullRequestHandoff(ctx, sqlite.UpsertPullRequestHandoffParams{
-		ProjectID: project.ID,
-		Provider:  "github",
-		Repo:      "acme/alpha",
-		Number:    42,
-		URL:       "https://github.com/acme/alpha/pull/42",
-		State:     "open",
-		Branch:    "feature-42",
-		Title:     "Add feature",
-		Summary:   "PR summary",
+		ProjectID:   project.ID,
+		Provider:    "github",
+		Repo:        "acme/alpha",
+		Number:      42,
+		URL:         "https://github.com/acme/alpha/pull/42",
+		State:       "open",
+		Branch:      "feature-42",
+		Title:       "Add feature",
+		Summary:     "PR summary",
 		ReviewState: "review_required",
 	})
 	if err != nil {

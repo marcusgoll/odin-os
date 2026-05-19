@@ -130,13 +130,13 @@ func runPullRequestReview(ctx context.Context, app bootstrap.App, handoffID int6
 			workspaceID = ws.ID
 		}
 		stateJSON, _ := json.Marshal(map[string]any{
-			"handoff_id":  handoff.ID,
-			"provider":    handoff.Provider,
-			"repo":        handoff.Repo,
-			"number":      handoff.Number,
-			"title":       handoff.Title,
+			"handoff_id":   handoff.ID,
+			"provider":     handoff.Provider,
+			"repo":         handoff.Repo,
+			"number":       handoff.Number,
+			"title":        handoff.Title,
 			"review_state": status,
-			"action":      action,
+			"action":       action,
 		})
 		_, _ = recorder.Record(ctx, snapshots.CreateParams{
 			WorkspaceID: workspaceID,

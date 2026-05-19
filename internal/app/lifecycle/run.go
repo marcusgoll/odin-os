@@ -50,9 +50,9 @@ import (
 	"odin-os/internal/runtime/checkpoints"
 	conversationsvc "odin-os/internal/runtime/conversation"
 	delegationsvc "odin-os/internal/runtime/delegations"
-	factoryengine "odin-os/internal/runtime/factoryengine"
-	"odin-os/internal/runtime/factory"
 	runtimeevents "odin-os/internal/runtime/events"
+	"odin-os/internal/runtime/factory"
+	factoryengine "odin-os/internal/runtime/factoryengine"
 	goalruntime "odin-os/internal/runtime/goals"
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
@@ -63,8 +63,8 @@ import (
 	"odin-os/internal/runtime/recovery"
 	"odin-os/internal/runtime/reviewqueue"
 	"odin-os/internal/runtime/runs"
-	"odin-os/internal/runtime/socialcopilot"
 	"odin-os/internal/runtime/snapshots"
+	"odin-os/internal/runtime/socialcopilot"
 	runtimestate "odin-os/internal/runtime/state"
 	"odin-os/internal/runtime/supervision"
 	"odin-os/internal/runtime/triggers"
@@ -106,14 +106,14 @@ var (
 )
 
 type serveLoopConfig struct {
-	taskInterval       time.Duration
-	schedulerInterval  time.Duration
-	goalInterval       time.Duration
-	autopilotInterval  time.Duration
-	selfHealInterval   time.Duration
-	leaseInterval      time.Duration
-	leaseStaleAfter    time.Duration
-	healthInterval     time.Duration
+	taskInterval      time.Duration
+	schedulerInterval time.Duration
+	goalInterval      time.Duration
+	autopilotInterval time.Duration
+	selfHealInterval  time.Duration
+	leaseInterval     time.Duration
+	leaseStaleAfter   time.Duration
+	healthInterval    time.Duration
 }
 
 type serveLoopConfigKey struct{}

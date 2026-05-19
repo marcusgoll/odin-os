@@ -109,25 +109,25 @@ type AgendaView struct {
 }
 
 type CompanionSwarmView struct {
-	ParentTaskID             int64   `json:"parent_task_id"`
-	ParentTaskKey            string  `json:"parent_task_key"`
-	ProjectKey               string  `json:"project_key"`
-	WorkspaceKey             string  `json:"workspace_key"`
-	InitiativeKey            *string `json:"initiative_key,omitempty"`
-	CompanionKey             *string `json:"companion_key,omitempty"`
-	Title                    string  `json:"title"`
-	Summary                  string  `json:"summary"`
-	Status                   string  `json:"status"`
-	BlockedReason            string  `json:"blocked_reason,omitempty"`
-	TerminalReason           string  `json:"terminal_reason,omitempty"`
-	ConvergenceMode          string  `json:"convergence_mode,omitempty"`
-	RequestedBudget          int     `json:"requested_budget,omitempty"`
-	DelegationCount          int     `json:"delegation_count"`
-	CompletedDelegationCount int     `json:"completed_delegation_count"`
-	ActiveChildRunCount      int     `json:"active_child_run_count"`
-	BacklogCount             int     `json:"backlog_count"`
-	BudgetBacklogCount       int     `json:"budget_backlog_count"`
-	WorktreeLeaseIDs         []int64 `json:"worktree_lease_ids,omitempty"`
+	ParentTaskID             int64    `json:"parent_task_id"`
+	ParentTaskKey            string   `json:"parent_task_key"`
+	ProjectKey               string   `json:"project_key"`
+	WorkspaceKey             string   `json:"workspace_key"`
+	InitiativeKey            *string  `json:"initiative_key,omitempty"`
+	CompanionKey             *string  `json:"companion_key,omitempty"`
+	Title                    string   `json:"title"`
+	Summary                  string   `json:"summary"`
+	Status                   string   `json:"status"`
+	BlockedReason            string   `json:"blocked_reason,omitempty"`
+	TerminalReason           string   `json:"terminal_reason,omitempty"`
+	ConvergenceMode          string   `json:"convergence_mode,omitempty"`
+	RequestedBudget          int      `json:"requested_budget,omitempty"`
+	DelegationCount          int      `json:"delegation_count"`
+	CompletedDelegationCount int      `json:"completed_delegation_count"`
+	ActiveChildRunCount      int      `json:"active_child_run_count"`
+	BacklogCount             int      `json:"backlog_count"`
+	BudgetBacklogCount       int      `json:"budget_backlog_count"`
+	WorktreeLeaseIDs         []int64  `json:"worktree_lease_ids,omitempty"`
 	BranchNames              []string `json:"branch_names,omitempty"`
 }
 
@@ -230,16 +230,16 @@ type FreshnessView struct {
 }
 
 type ProjectPortfolioView struct {
-	ProjectID              int64
-	ProjectKey             string
-	Name                   string
-	Scope                  string
-	OpenTaskCount          int
-	ActiveRunCount         int
-	PendingApprovalCount   int
-	OpenIncidentCount      int
-	AutonomousGoalCount    int
-	ActiveAutonomousGoals  int
+	ProjectID             int64
+	ProjectKey            string
+	Name                  string
+	Scope                 string
+	OpenTaskCount         int
+	ActiveRunCount        int
+	PendingApprovalCount  int
+	OpenIncidentCount     int
+	AutonomousGoalCount   int
+	ActiveAutonomousGoals int
 }
 
 type WorkspaceOverviewView struct {

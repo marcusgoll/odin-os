@@ -535,14 +535,14 @@ func (service Service) recordApprovalSnapshot(ctx context.Context, approval sqli
 		scopeKey = task.Scope
 	}
 	stateJSON, _ := json.Marshal(map[string]any{
-		"approval_id":   approval.ID,
-		"task_id":       task.ID,
-		"task_key":      task.Key,
-		"task_status":   task.Status,
-		"action":        action,
-		"status":        approval.Status,
-		"decision_by":   approval.DecisionBy,
-		"reason":        approval.Reason,
+		"approval_id": approval.ID,
+		"task_id":     task.ID,
+		"task_key":    task.Key,
+		"task_status": task.Status,
+		"action":      action,
+		"status":      approval.Status,
+		"decision_by": approval.DecisionBy,
+		"reason":      approval.Reason,
 	})
 	_, err := service.SnapshotRecorder.Record(ctx, snapshots.CreateParams{
 		WorkspaceID: workspaceID,
