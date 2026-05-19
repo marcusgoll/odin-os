@@ -87,6 +87,11 @@ func TestCutoverPilotProjectsStayRunnableWithoutLegacyPrimary(t *testing.T) {
 		t.Fatalf("bootstrap.Load() error = %v", err)
 	}
 	defer app.Store.Close()
+	for i := range app.ExecutorConfig.Executors {
+		if app.ExecutorConfig.Executors[i].Key == "openrouter_api" {
+			app.ExecutorConfig.Executors[i].Enabled = false
+		}
+	}
 
 	worktreeRoot := t.TempDir()
 	git := &recordingGitAdapter{}

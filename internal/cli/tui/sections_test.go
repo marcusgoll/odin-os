@@ -443,3 +443,30 @@ func TestRenderCompanionsFallbackRespectsHeight(t *testing.T) {
 		t.Fatalf("expected at most 2 lines, got %d: %q", len(lines), out)
 	}
 }
+
+func TestFormatTUITimeParsesUTCAndFormatsLocal(t *testing.T) {
+	t.Parallel()
+	// Input is UTC; output should be local-time formatted mm/dd HH:MM:SS
+	got := formatTUITime("2026-04-23T00:00:00Z")
+	if got == "2026-04-23T00:00" {
+		t.Fatalf("formatTUITime still returning truncated raw string: %q", got)
+	}
+	// Expected local format: 04/22 HH:MM:SS (assuming negative timezone offset)
+	// We can't assert exact value without knowing the test runner's timezone,
+	// but we can assert the format pattern: two digits / two digits space two digits : two digits : two digits
+	if len(got) != 14 || got[2] != '/' || got[5] != ' ' || got[8] != ':' || got[11] != ':' {
+		t.Fatalf("formatTUITime returned unexpected format: %q", got)
+	}
+}
+
+func TestFormatTUITimeFallsBackToTruncationOnInvalidInput(t *testing.T) {
+	t.Parallel()
+	got := formatTUITime("not-a-timestamp")
+	if got != "not-a-timestamp" {
+		t.Fatalf("formatTUITime fallback = %q, want original string", got)
+	}
+	long := formatTUITime("2026-05-19 03:38:00")
+	if long != "2026-05-19 03:38" {
+		t.Fatalf("formatTUITime fallback truncation = %q, want %q", long, "2026-05-19 03:38")
+	}
+}

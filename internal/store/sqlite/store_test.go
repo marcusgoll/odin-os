@@ -2188,6 +2188,18 @@ func TestParseTimeAcceptsVariableWidthRFC3339Nano(t *testing.T) {
 	}
 }
 
+func TestParseTimeAcceptsSQLiteDateTimeFormat(t *testing.T) {
+	got, err := parseTime("2026-05-19 03:38:00")
+	if err != nil {
+		t.Fatalf("parseTime() error = %v", err)
+	}
+
+	want := time.Date(2026, 5, 19, 3, 38, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Fatalf("parseTime() = %v, want %v", got, want)
+	}
+}
+
 func TestUpdateMemorySummaryDetails(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(filepath.Join(t.TempDir(), "odin.db"))

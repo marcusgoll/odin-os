@@ -7,6 +7,7 @@ import (
 	"odin-os/internal/executors/contract"
 	"odin-os/internal/executors/gemini_cli"
 	"odin-os/internal/executors/google_api"
+	"odin-os/internal/executors/kimi_cli"
 	"odin-os/internal/executors/openai_api"
 	"odin-os/internal/executors/openrouter_api"
 	"odin-os/internal/executors/sandcastle"
@@ -34,6 +35,7 @@ func DefaultCatalogForRepo(repoRoot string) map[string]contract.Executor {
 		"codex_headless":       codex.NewHeadlessWithRepoRoot(repoRoot),
 		"claude_code_headless": claude_code.NewHeadless(),
 		"gemini_cli_headless":  gemini_cli.NewHeadless(),
+		"kimi_cli_headless":    kimi_cli.NewHeadless(),
 		"sandcastle_headless":  sandcastle.NewHeadlessWithRepoRoot(repoRoot),
 		"openai_api":           openai_api.New(),
 		"anthropic_api":        anthropic_api.New(),

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
@@ -202,6 +203,17 @@ func truncateWidth(text string, width int) string {
 	return text
 }
 
+func formatTUITime(ts string) string {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		if len(ts) > 16 {
+			return ts[:16]
+		}
+		return ts
+	}
+	return t.Local().Format("01/02 15:04:05")
+}
+
 func renderRecentWork(view overview.View, width, height int) string {
 	totalEvents := len(view.Observability.ActivityLog) + len(view.SkillActivity.Recent) + len(view.IntakeInbox.Items)
 
@@ -238,10 +250,7 @@ func renderRecentWork(view overview.View, width, height int) string {
 		if i >= maxItems {
 			break
 		}
-		ts := e.timestamp
-		if len(ts) > 16 {
-			ts = ts[:16]
-		}
+		ts := formatTUITime(e.timestamp)
 		tagBadge := badgeStyle(colorGray).Render(e.tag)
 		line := dimStyle().Render(ts) + " " + truncateWidth(e.line, width-len(ts)-len(e.tag)-4) + " " + tagBadge
 		lines = append(lines, line)
