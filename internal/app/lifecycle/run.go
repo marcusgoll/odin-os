@@ -46,6 +46,7 @@ import (
 	executorrouter "odin-os/internal/executors/router"
 	"odin-os/internal/registry"
 	approvalsvc "odin-os/internal/runtime/approvals"
+	"odin-os/internal/runtime/autopilot"
 	"odin-os/internal/runtime/checkpoints"
 	conversationsvc "odin-os/internal/runtime/conversation"
 	delegationsvc "odin-os/internal/runtime/delegations"
@@ -77,7 +78,7 @@ import (
 
 var errRuntimeNotReady = errors.New("runtime not ready")
 
-const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser task initiative companion profile followup trigger scheduler transition skills design e2e\n\nRun detail: odin runs show <id>"
+const rootUsageBanner = "Usage: odin <command> [args]\n\nCommands: help repl overview capabilities tui doctor healthcheck serve backup restore verify-backup status legacy project workspace work scope jobs runs leases approvals review intake agenda logs knowledge memory goal mobile browser task initiative companion profile followup trigger scheduler transition skills design autopilot e2e\n\nRun detail: odin runs show <id>"
 
 const schedulerUsage = "usage: odin scheduler tick [now=<RFC3339>] [recovery=<true|false>] [--dry-run|dry_run=<true|false>] [--json]"
 const capabilitiesUsage = "usage: odin capabilities list [--kind agent|skill|workflow|command|tool] [--scope <scope>] [--json]\n       odin capabilities show <id> [--version <version>] [--json]"
@@ -104,13 +105,14 @@ var (
 )
 
 type serveLoopConfig struct {
-	taskInterval      time.Duration
-	schedulerInterval time.Duration
-	goalInterval      time.Duration
-	selfHealInterval  time.Duration
-	leaseInterval     time.Duration
-	leaseStaleAfter   time.Duration
-	healthInterval    time.Duration
+	taskInterval       time.Duration
+	schedulerInterval  time.Duration
+	goalInterval       time.Duration
+	autopilotInterval  time.Duration
+	selfHealInterval   time.Duration
+	leaseInterval      time.Duration
+	leaseStaleAfter    time.Duration
+	healthInterval     time.Duration
 }
 
 type serveLoopConfigKey struct{}
@@ -119,6 +121,7 @@ var defaultServeLoopConfig = serveLoopConfig{
 	taskInterval:      1 * time.Second,
 	schedulerInterval: 5 * time.Second,
 	goalInterval:      30 * time.Second,
+	autopilotInterval: 5 * time.Second,
 	selfHealInterval:  30 * time.Second,
 	leaseInterval:     30 * time.Second,
 	leaseStaleAfter:   5 * time.Minute,
@@ -139,6 +142,9 @@ func serveLoopConfigFromContext(ctx context.Context) serveLoopConfig {
 	}
 	if cfg.goalInterval <= 0 {
 		cfg.goalInterval = defaultServeLoopConfig.goalInterval
+	}
+	if cfg.autopilotInterval <= 0 {
+		cfg.autopilotInterval = defaultServeLoopConfig.autopilotInterval
 	}
 	if cfg.selfHealInterval <= 0 {
 		cfg.selfHealInterval = defaultServeLoopConfig.selfHealInterval
@@ -408,9 +414,15 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runVerifyBackup(ctx, appbackup.Service{RepoRoot: root, RuntimeRoot: cfg.RuntimeRoot}, args[1:], stdout)
 	case "factory":
 		return runFactory(ctx, app, args[1:], stdout)
+	case "autopilot":
+		return runAutopilot(ctx, app, args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown command: %s", args[0])
 	}
+}
+
+func runAutopilot(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+	return commands.RunAutopilot(ctx, app.Store, args, stdout)
 }
 
 func runFactory(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
@@ -6360,6 +6372,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 		ShutdownRequested: &shutdownRequested,
 	}
 	goalService := goalruntime.NewService(app.Store)
+	autopilotService := autopilot.NewService(app.Store, jobService, schedulerService)
 	socialService := socialcopilot.Service{
 		Store:    app.Store,
 		Registry: app.Registry,
@@ -6450,7 +6463,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 	runLeaseMaintenanceCycle(operationCtx, leaseService, logger, loopConfig.leaseStaleAfter)
 
 	var background sync.WaitGroup
-	loopCount := 7
+	loopCount := 8
 	if mediaService != nil {
 		loopCount++
 	}
@@ -6462,6 +6475,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 	dispatchNudges := make(chan struct{}, 32)
 	go runSchedulerLoop(loopCtx, operationCtx, &background, schedulerService, dispatchNudges, logger, loopConfig.schedulerInterval)
 	go runGoalLoop(loopCtx, operationCtx, &background, goalService, logger, loopConfig.goalInterval)
+	go runAutopilotLoop(loopCtx, operationCtx, &background, autopilotService, logger, loopConfig.autopilotInterval)
 	go runTaskLoop(loopCtx, operationCtx, &background, healthService, healthDeps.RegistryHealthy, jobService, dispatchNudges, logger, loopConfig.taskInterval)
 	go runSelfHealLoop(loopCtx, operationCtx, &background, recoveryService, logger, loopConfig.selfHealInterval)
 	go runLeaseLoop(loopCtx, operationCtx, &background, leaseService, logger, loopConfig.leaseInterval, loopConfig.leaseStaleAfter)
@@ -6735,6 +6749,26 @@ func runGoalTickCycle(ctx context.Context, service goalruntime.Service, logger *
 			"skipped":  result.Skipped,
 		},
 	})
+}
+
+func runAutopilotLoop(ctx context.Context, operationCtx context.Context, wg *sync.WaitGroup, service *autopilot.Service, logger *logs.Logger, interval time.Duration) {
+	defer wg.Done()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			autopilotCtx, cancel := serveOperationContext(operationCtx)
+			if err := service.Tick(autopilotCtx); err != nil {
+				logBackgroundError(logger, "autopilot", err)
+			}
+			cancel()
+		}
+	}
 }
 
 func runSelfHealLoop(ctx context.Context, operationCtx context.Context, wg *sync.WaitGroup, service recovery.Service, logger *logs.Logger, interval time.Duration) {
