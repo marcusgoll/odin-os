@@ -38,6 +38,10 @@ func badgeStyle(bg lipgloss.TerminalColor) lipgloss.Style {
 		Bold(true)
 }
 
+func blockerBadgeStyle() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(colorRed)
+}
+
 func badgeForStatus(status string) string {
 	s := strings.ToLower(strings.TrimSpace(status))
 	switch s {

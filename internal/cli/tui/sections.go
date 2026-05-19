@@ -295,17 +295,32 @@ func renderWorkItems(view overview.View, width, height int) string {
 			break
 		}
 		companion := "-"
-		if item.CompanionKey != nil {
+		if item.CompanionDisplay != nil {
+			companion = fmt.Sprintf("%s %s", item.CompanionDisplay.Icon, item.CompanionDisplay.Name)
+		} else if item.CompanionKey != nil {
 			companion = *item.CompanionKey
 		}
 		status := badgeForStatus(item.Status)
 		runStatus := badgeForStatus(item.CurrentRunStatus)
+
+		comments := ""
+		if item.CommentCount > 0 {
+			comments = fmt.Sprintf("💬 %d", item.CommentCount)
+		}
+
+		blockers := ""
+		if item.OpenBlockerCount > 0 {
+			blockers = blockerBadgeStyle().Render(fmt.Sprintf("🚧 %d", item.OpenBlockerCount))
+		}
+
 		rows = append(rows, []string{
 			item.WorkItemKey,
-			truncateWidth(item.Title, 24),
+			truncateWidth(item.Title, 20),
 			status,
 			companion,
 			runStatus,
+			comments,
+			blockers,
 		})
 	}
 
@@ -317,7 +332,7 @@ func renderWorkItems(view overview.View, width, height int) string {
 	t := table.New().
 		Border(lipgloss.NormalBorder()).
 		BorderStyle(lipgloss.NewStyle().Foreground(colorBorder)).
-		Headers("KEY", "TITLE", "STATUS", "COMPANION", "RUN").
+		Headers("KEY", "TITLE", "STATUS", "COMPANION", "RUN", "COMMENTS", "BLOCKERS").
 		Rows(rows...).
 		Width(width).
 		StyleFunc(func(row, col int) lipgloss.Style {
