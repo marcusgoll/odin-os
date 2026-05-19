@@ -338,6 +338,136 @@ func TestRunFactoryStatusRejectsNormalWorkItem(t *testing.T) {
 	}
 }
 
+func TestRunFactoryFloorStatus(t *testing.T) {
+	t.Parallel()
+
+	root := testRepoRoot(t)
+	var startStdout bytes.Buffer
+	if err := Run(context.Background(), root, []string{"factory", "start", "--project", testProjectKey, "--title", "Floor status work", "--json"}, strings.NewReader(""), &startStdout); err != nil {
+		t.Fatalf("Run(factory start) error = %v", err)
+	}
+	var start struct {
+		WorkItem struct {
+			ID int64 `json:"id"`
+		} `json:"work_item"`
+	}
+	if err := json.Unmarshal(startStdout.Bytes(), &start); err != nil {
+		t.Fatalf("start json unmarshal error = %v", err)
+	}
+
+	store, err := sqlite.Open(filepath.Join(root, "data", "odin.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open() error = %v", err)
+	}
+	defer store.Close()
+	_, _ = store.CreateFactoryRun(context.Background(), sqlite.CreateFactoryRunParams{
+		WorkItemID:   start.WorkItem.ID,
+		LaneType:     "generic",
+		CurrentStage: "queued",
+		Status:       "queued",
+	})
+
+	var floorStdout bytes.Buffer
+	if err := Run(context.Background(), root, []string{"factory", "status", "--json"}, strings.NewReader(""), &floorStdout); err != nil {
+		t.Fatalf("Run(factory status floor) error = %v", err)
+	}
+	var floor struct {
+		ActiveCount    int            `json:"active_count"`
+		QueuedCount    int            `json:"queued_count"`
+		WaitingCount   int            `json:"waiting_count"`
+		FailedCount    int            `json:"failed_count"`
+		ClosedCount    int            `json:"closed_count"`
+		StageBreakdown map[string]int `json:"stage_breakdown"`
+	}
+	if err := json.Unmarshal(floorStdout.Bytes(), &floor); err != nil {
+		t.Fatalf("floor json unmarshal error = %v\nstdout=%s", err, floorStdout.String())
+	}
+	if floor.QueuedCount != 1 {
+		t.Fatalf("QueuedCount = %d, want 1", floor.QueuedCount)
+	}
+	if floor.ActiveCount != 0 {
+		t.Fatalf("ActiveCount = %d, want 0", floor.ActiveCount)
+	}
+}
+
+func TestRunFactoryPauseAndResume(t *testing.T) {
+	t.Parallel()
+
+	root := testRepoRoot(t)
+	var pauseStdout bytes.Buffer
+	if err := Run(context.Background(), root, []string{"factory", "pause"}, strings.NewReader(""), &pauseStdout); err != nil {
+		t.Fatalf("Run(factory pause) error = %v", err)
+	}
+	if !strings.Contains(pauseStdout.String(), "factory_paused=true") {
+		t.Fatalf("pause output = %q, want factory_paused=true", pauseStdout.String())
+	}
+
+	var resumeStdout bytes.Buffer
+	if err := Run(context.Background(), root, []string{"factory", "resume"}, strings.NewReader(""), &resumeStdout); err != nil {
+		t.Fatalf("Run(factory resume) error = %v", err)
+	}
+	if !strings.Contains(resumeStdout.String(), "factory_resumed=true") {
+		t.Fatalf("resume output = %q, want factory_resumed=true", resumeStdout.String())
+	}
+}
+
+func TestRunFactoryAbortAndRetry(t *testing.T) {
+	t.Parallel()
+
+	root := testRepoRoot(t)
+	var startStdout bytes.Buffer
+	if err := Run(context.Background(), root, []string{"factory", "start", "--project", testProjectKey, "--title", "Abort retry work", "--json"}, strings.NewReader(""), &startStdout); err != nil {
+		t.Fatalf("Run(factory start) error = %v", err)
+	}
+	var start struct {
+		WorkItem struct {
+			ID int64 `json:"id"`
+		} `json:"work_item"`
+	}
+	if err := json.Unmarshal(startStdout.Bytes(), &start); err != nil {
+		t.Fatalf("start json unmarshal error = %v", err)
+	}
+
+	store, err := sqlite.Open(filepath.Join(root, "data", "odin.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open() error = %v", err)
+	}
+	defer store.Close()
+	run, _ := store.CreateFactoryRun(context.Background(), sqlite.CreateFactoryRunParams{
+		WorkItemID:   start.WorkItem.ID,
+		LaneType:     "generic",
+		CurrentStage: "queued",
+		Status:       "queued",
+	})
+
+	var abortStdout bytes.Buffer
+	if err := Run(context.Background(), root, []string{"factory", "abort", strconv.FormatInt(run.ID, 10)}, strings.NewReader(""), &abortStdout); err != nil {
+		t.Fatalf("Run(factory abort) error = %v", err)
+	}
+	if !strings.Contains(abortStdout.String(), "aborted=true") {
+		t.Fatalf("abort output = %q, want aborted=true", abortStdout.String())
+	}
+	fr, _ := store.GetFactoryRun(context.Background(), run.ID)
+	if fr.Status != "closed" {
+		t.Fatalf("run status = %q, want closed", fr.Status)
+	}
+
+	_, _ = store.UpdateFactoryRunStatus(context.Background(), sqlite.UpdateFactoryRunStatusParams{
+		ID: run.ID, CurrentStage: "queued", Status: "failed",
+	})
+	var retryStdout bytes.Buffer
+	if err := Run(context.Background(), root, []string{"factory", "retry", strconv.FormatInt(run.ID, 10)}, strings.NewReader(""), &retryStdout); err != nil {
+		t.Fatalf("Run(factory retry) error = %v", err)
+	}
+	if !strings.Contains(retryStdout.String(), "retried=true") {
+		t.Fatalf("retry output = %q, want retried=true", retryStdout.String())
+	}
+	fr, _ = store.GetFactoryRun(context.Background(), run.ID)
+	if fr.Status != "queued" {
+		t.Fatalf("run status after retry = %q, want queued", fr.Status)
+	}
+}
+
 func TestRunFactoryStatusShowsPhaseEvidence(t *testing.T) {
 	t.Parallel()
 

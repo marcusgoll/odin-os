@@ -111,12 +111,12 @@ func (s *Service) AbortRun(ctx context.Context, runID int64) error {
 }
 
 type FloorStatus struct {
-	ActiveCount    int
-	QueuedCount    int
-	WaitingCount   int
-	FailedCount    int
-	ClosedCount    int
-	StageBreakdown map[string]int
+	ActiveCount    int            `json:"active_count"`
+	QueuedCount    int            `json:"queued_count"`
+	WaitingCount   int            `json:"waiting_count"`
+	FailedCount    int            `json:"failed_count"`
+	ClosedCount    int            `json:"closed_count"`
+	StageBreakdown map[string]int `json:"stage_breakdown"`
 }
 
 func (s *Service) FloorStatus(ctx context.Context) (FloorStatus, error) {
