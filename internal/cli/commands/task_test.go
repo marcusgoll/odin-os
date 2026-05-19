@@ -1,6 +1,10 @@
 package commands
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestParseTaskCreate(t *testing.T) {
 	t.Parallel()
@@ -54,4 +58,20 @@ func TestParseTaskRejectsMissingTitle(t *testing.T) {
 	if _, err := ParseTask([]string{"create", "--project", "alpha"}); err == nil {
 		t.Fatal("ParseTask() error = nil, want missing title error")
 	}
+}
+
+func TestParseTask_Comments(t *testing.T) {
+	cmd, err := ParseTask([]string{"comments", "--project", "odin", "--task", "ODN-123"})
+	require.NoError(t, err)
+	require.Equal(t, "comments", cmd.Name)
+	require.Equal(t, "odin", cmd.ProjectKey)
+	require.Equal(t, "ODN-123", cmd.TaskKey)
+}
+
+func TestParseTask_Blockers(t *testing.T) {
+	cmd, err := ParseTask([]string{"blockers", "--project", "odin", "--task", "ODN-123"})
+	require.NoError(t, err)
+	require.Equal(t, "blockers", cmd.Name)
+	require.Equal(t, "odin", cmd.ProjectKey)
+	require.Equal(t, "ODN-123", cmd.TaskKey)
 }

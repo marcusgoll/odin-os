@@ -8,6 +8,7 @@ import (
 type TaskCommand struct {
 	Name               string
 	ProjectKey         string
+	TaskKey            string
 	Title              string
 	AcceptanceCriteria []string
 	JSON               bool
@@ -32,14 +33,24 @@ type TaskRunView struct {
 	Run  *TaskRunResultView `json:"run,omitempty"`
 }
 
+type TaskCommentsView struct {
+	TaskKey  string        `json:"task_key"`
+	Comments []CommentView `json:"comments"`
+}
+
+type TaskBlockersView struct {
+	TaskKey  string        `json:"task_key"`
+	Blockers []BlockerView `json:"blockers"`
+}
+
 func ParseTask(args []string) (TaskCommand, error) {
 	if len(args) == 0 {
-		return TaskCommand{}, fmt.Errorf("usage: odin task <create|run> --project <key> --title <title> [--acceptance <criterion>] [--json]")
+		return TaskCommand{}, fmt.Errorf("usage: odin task <create|run|comments|blockers> --project <key> [--title <title>] [--acceptance <criterion>] [--json]")
 	}
 
 	command := TaskCommand{Name: strings.ToLower(args[0])}
 	switch command.Name {
-	case "create", "run":
+	case "create", "run", "comments", "blockers":
 	default:
 		return TaskCommand{}, fmt.Errorf("unsupported task subcommand: %s", args[0])
 	}
@@ -72,6 +83,12 @@ func ParseTask(args []string) (TaskCommand, error) {
 				return TaskCommand{}, fmt.Errorf("duplicate --json flag")
 			}
 			command.JSON = true
+		case "--task":
+			if index+1 >= len(args) {
+				return TaskCommand{}, fmt.Errorf("--task requires a value")
+			}
+			index++
+			command.TaskKey = strings.TrimSpace(args[index])
 		default:
 			return TaskCommand{}, fmt.Errorf("unknown task argument: %s", args[index])
 		}
@@ -80,8 +97,16 @@ func ParseTask(args []string) (TaskCommand, error) {
 	if command.ProjectKey == "" {
 		return TaskCommand{}, fmt.Errorf("--project is required")
 	}
-	if command.Title == "" {
-		return TaskCommand{}, fmt.Errorf("--title is required")
+
+	switch command.Name {
+	case "create", "run":
+		if command.Title == "" {
+			return TaskCommand{}, fmt.Errorf("--title is required")
+		}
+	case "comments", "blockers":
+		if command.TaskKey == "" {
+			return TaskCommand{}, fmt.Errorf("--task is required")
+		}
 	}
 
 	return command, nil
