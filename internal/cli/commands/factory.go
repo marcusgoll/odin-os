@@ -5,12 +5,13 @@ import (
 	"strings"
 )
 
-const FactoryUsage = "usage: odin factory start --project <key> --title <text> [--json] | odin factory status [--task <id|key>] [--json] | odin factory promote-intake <id|key> [--json] | odin factory merge-gate --task <id|key> [--json] | odin factory pause [--json] | odin factory resume [--json] | odin factory retry <run-id> [--json] | odin factory abort <run-id> [--json]"
+const FactoryUsage = "usage: odin factory start --project <key> --title <text> [--lane <type>] [--json] | odin factory status [--task <id|key>] [--json] | odin factory promote-intake <id|key> [--json] | odin factory merge-gate --task <id|key> [--json] | odin factory pause [--json] | odin factory resume [--json] | odin factory retry <run-id> [--json] | odin factory abort <run-id> [--json]"
 
 type FactoryCommand struct {
 	Action   string
 	Project  string
 	Title    string
+	Lane     string
 	Task     string
 	IntakeID string
 	RunID    string

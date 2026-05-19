@@ -48,6 +48,7 @@ type Service struct {
 type AdmitOperatorInput struct {
 	ProjectKey  string
 	Title       string
+	LaneType    string
 	RequestedBy string
 }
 
@@ -171,6 +172,21 @@ func (service Service) AdmitOperatorStart(ctx context.Context, input AdmitOperat
 		return AdmissionResult{}, err
 	}
 
+	laneType := strings.TrimSpace(input.LaneType)
+	if laneType == "" {
+		laneType = "generic"
+	}
+	if _, err := service.Store.GetFactoryRunByWorkItem(ctx, result.Task.ID); err != nil {
+		if _, err := service.Store.CreateFactoryRun(ctx, sqlite.CreateFactoryRunParams{
+			WorkItemID:   result.Task.ID,
+			LaneType:     laneType,
+			CurrentStage: "queued",
+			Status:       "queued",
+		}); err != nil {
+			return AdmissionResult{}, fmt.Errorf("create factory run: %w", err)
+		}
+	}
+
 	return AdmissionResult{
 		Task:     result.Task,
 		Created:  result.Created,
@@ -250,6 +266,16 @@ func (service Service) PromoteAcceptedIntake(ctx context.Context, item sqlite.In
 			if err != nil {
 				return AdmissionResult{}, err
 			}
+		}
+	}
+	if _, err := service.Store.GetFactoryRunByWorkItem(ctx, result.Task.ID); err != nil {
+		if _, err := service.Store.CreateFactoryRun(ctx, sqlite.CreateFactoryRunParams{
+			WorkItemID:   result.Task.ID,
+			LaneType:     "generic",
+			CurrentStage: "queued",
+			Status:       "queued",
+		}); err != nil {
+			return AdmissionResult{}, fmt.Errorf("create factory run: %w", err)
 		}
 	}
 	return AdmissionResult{
