@@ -29,6 +29,13 @@ var defaultHTTPClient = &http.Client{Timeout: 5 * time.Second}
 const recentLogsQuery = `{job="docker-containers"} |= "odin"`
 const clearScreen = "\x1b[H\x1b[2J"
 
+const (
+	enterAlternateScreen = "\x1b[?1049h\x1b[?25l"
+	exitAlternateScreen  = "\x1b[?25h\x1b[?1049l"
+	cursorHome           = "\x1b[H"
+	clearToEnd           = "\x1b[J"
+)
+
 type Client struct {
 	PrometheusURL string
 	LokiURL       string
@@ -67,6 +74,15 @@ func Run(ctx context.Context, args []string, stdout io.Writer) error {
 }
 
 func runContinuous(ctx context.Context, client Client, stdout io.Writer, interval time.Duration, clear bool) error {
+	if clear {
+		if _, err := io.WriteString(stdout, enterAlternateScreen); err != nil {
+			return err
+		}
+		defer func() {
+			_, _ = io.WriteString(stdout, exitAlternateScreen)
+		}()
+	}
+
 	for {
 		if err := renderFrame(ctx, client, stdout, clear); err != nil {
 			return err
@@ -98,12 +114,11 @@ func renderFrame(ctx context.Context, client Client, stdout io.Writer, clear boo
 	} else {
 		model.Logs = logs
 	}
+	rendered := RenderOverviewLegacy(model)
 	if clear {
-		if _, err := io.WriteString(stdout, clearScreen); err != nil {
-			return err
-		}
+		rendered = cursorHome + rendered + clearToEnd
 	}
-	_, err = io.WriteString(stdout, RenderOverviewLegacy(model))
+	_, err = io.WriteString(stdout, rendered)
 	return err
 }
 
@@ -143,6 +158,15 @@ func RunWithApp(ctx context.Context, app bootstrap.App, resolved scope.Resolutio
 }
 
 func runDashboard(ctx context.Context, app bootstrap.App, resolved scope.Resolution, stdout io.Writer, interval time.Duration, clear, once bool) error {
+	if clear {
+		if _, err := io.WriteString(stdout, enterAlternateScreen); err != nil {
+			return err
+		}
+		defer func() {
+			_, _ = io.WriteString(stdout, exitAlternateScreen)
+		}()
+	}
+
 	render := func() error {
 		width, height, err := term.GetSize(os.Stdout.Fd())
 		if err != nil {
@@ -177,18 +201,20 @@ func runDashboard(ctx context.Context, app bootstrap.App, resolved scope.Resolut
 		view, err := service.Build(ctx, resolved)
 		if err != nil {
 			if clear {
-				_, _ = io.WriteString(stdout, clearScreen)
+				_, _ = io.WriteString(stdout, cursorHome)
 			}
 			_, _ = io.WriteString(stdout, lipgloss.NewStyle().Foreground(colorRed).Render("Error: "+err.Error())+"\n")
+			if clear {
+				_, _ = io.WriteString(stdout, clearToEnd)
+			}
 			return nil
 		}
 
+		rendered := RenderDashboard(view, width, height)
 		if clear {
-			if _, err := io.WriteString(stdout, clearScreen); err != nil {
-				return err
-			}
+			rendered = cursorHome + rendered + clearToEnd
 		}
-		_, err = io.WriteString(stdout, RenderDashboard(view, width, height))
+		_, err = io.WriteString(stdout, rendered)
 		return err
 	}
 
