@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const FactoryUsage = "usage: odin factory start --project <key> --title <text> [--json] | odin factory status --task <id|key> [--json] | odin factory promote-intake <id|key> [--json] | odin factory merge-gate --task <id|key> [--json]"
+const FactoryUsage = "usage: odin factory start --project <key> --title <text> [--json] | odin factory status [--task <id|key>] [--json] | odin factory promote-intake <id|key> [--json] | odin factory merge-gate --task <id|key> [--json] | odin factory pause [--json] | odin factory resume [--json] | odin factory retry <run-id> [--json] | odin factory abort <run-id> [--json]"
 
 type FactoryCommand struct {
 	Action   string
@@ -13,6 +13,7 @@ type FactoryCommand struct {
 	Title    string
 	Task     string
 	IntakeID string
+	RunID    string
 	JSON     bool
 }
 
@@ -51,9 +52,6 @@ func ParseFactory(args []string) (FactoryCommand, error) {
 		}, &command.JSON); err != nil {
 			return FactoryCommand{}, err
 		}
-		if command.Task == "" {
-			return FactoryCommand{}, fmt.Errorf("factory status requires --task")
-		}
 	case "promote-intake":
 		remaining, err := parseFactoryPositional(args[1:], &command.JSON)
 		if err != nil {
@@ -77,6 +75,22 @@ func ParseFactory(args []string) (FactoryCommand, error) {
 		}
 		if command.Task == "" {
 			return FactoryCommand{}, fmt.Errorf("factory merge-gate requires --task")
+		}
+	case "pause", "resume":
+		if err := parseFactoryFlags(args[1:], map[string]func(string) error{}, &command.JSON); err != nil {
+			return FactoryCommand{}, err
+		}
+	case "retry", "abort":
+		remaining, err := parseFactoryPositional(args[1:], &command.JSON)
+		if err != nil {
+			return FactoryCommand{}, err
+		}
+		if len(remaining) != 1 {
+			return FactoryCommand{}, fmt.Errorf("factory %s requires a run id", command.Action)
+		}
+		command.RunID = strings.TrimSpace(remaining[0])
+		if command.RunID == "" {
+			return FactoryCommand{}, fmt.Errorf("factory %s requires a run id", command.Action)
 		}
 	default:
 		return FactoryCommand{}, fmt.Errorf("unknown factory command: %s", args[0])

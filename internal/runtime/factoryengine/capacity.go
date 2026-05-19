@@ -26,20 +26,11 @@ type CapacityGovernor struct {
 }
 
 func (g *CapacityGovernor) Evaluate(ctx context.Context, laneType string, stage string) (AdmissionDecision, error) {
-	stages, err := g.Store.GetFactoryStages(ctx, laneType)
-	if err != nil {
-		return Defer, fmt.Errorf("load stages: %w", err)
-	}
-
-	var limit int
-	for _, s := range stages {
-		if s.StageName == stage {
-			limit = s.MaxActive
-			break
-		}
-	}
+	// Phase 1: use global default limit regardless of stage.
+	// Phase 2 will switch to per-stage delegation counts using factory_stages.max_active.
+	limit := g.DefaultLimit
 	if limit == 0 {
-		limit = g.DefaultLimit
+		limit = 5
 	}
 
 	active, err := g.Store.CountActiveFactoryRuns(ctx)
