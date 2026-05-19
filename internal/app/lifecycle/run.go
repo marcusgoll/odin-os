@@ -64,7 +64,6 @@ import (
 	"odin-os/internal/runtime/socialcopilot"
 	runtimestate "odin-os/internal/runtime/state"
 	"odin-os/internal/runtime/supervision"
-	"odin-os/internal/runtime/teams"
 	"odin-os/internal/runtime/triggers"
 	"odin-os/internal/store/sqlite"
 	"odin-os/internal/telemetry/logs"
@@ -4841,50 +4840,6 @@ func runTeam(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		return err
 	}
 	return fmt.Errorf("team tasks are not yet supported")
-}
-
-func runTeam(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
-	command, err := commands.ParseTeam(args)
-	if err != nil {
-		return err
-	}
-
-	resolved, err := companionRunScope(app)
-	if err != nil {
-		return err
-	}
-
-	jobService := newJobService(app).Service
-	service := teams.Service{
-		Store:            app.Store,
-		Jobs:             jobService,
-		RegistrySnapshot: app.RegistrySnapshot,
-		Executors:        app.Executors,
-		ExecutorConfig:   app.ExecutorConfig,
-		ModelRegistry:    app.ModelRegistry,
-	}
-
-	task, err := service.RunTeam(ctx, teams.TeamInput{
-		ResolvedScope: resolved,
-		AgentKey:      command.AgentKey,
-		RequestedBy:   "operator",
-		Intent:        command.Intent,
-	})
-	if err != nil {
-		return err
-	}
-
-	if command.JSON {
-		return commands.WriteJSON(stdout, map[string]interface{}{
-			"task_id": task.ID,
-			"key":     task.Key,
-			"status":  task.Status,
-			"intent":  command.Intent,
-			"agent":   command.AgentKey,
-		})
-	}
-	_, err = fmt.Fprintf(stdout, "team task=%s status=%s agent=%s intent=%q\n", task.Key, task.Status, command.AgentKey, command.Intent)
-	return err
 }
 
 func companionDelegateInputs(command commands.CompanionCommand) map[string]string {
