@@ -1854,3 +1854,114 @@ type TeamProfile struct {
 	MaxTurns          int                 `yaml:"max_turns"`
 	Members           []TeamMemberProfile `yaml:"members"`
 }
+
+
+type Snapshot struct {
+	ID           int64
+	SnapshotKey  string
+	WorkspaceID  int64
+	InitiativeID *int64
+	Scope        string
+	ScopeKey     string
+	ObjectType   string
+	ObjectID     int64
+	ObjectKey    string
+	Kind         string
+	TriggeredBy  string
+	Status       string
+	Summary      string
+	CapturedAt   time.Time
+	CreatedAt    time.Time
+}
+
+type CreateSnapshotParams struct {
+	SnapshotKey  string
+	WorkspaceID  int64
+	InitiativeID *int64
+	Scope        string
+	ScopeKey     string
+	ObjectType   string
+	ObjectID     int64
+	ObjectKey    string
+	Kind         string
+	TriggeredBy  string
+	Status       string
+	Summary      string
+	CapturedAt   time.Time
+}
+
+type ListSnapshotsParams struct {
+	ObjectType   string
+	ObjectID     int64
+	InitiativeID *int64
+	Kind         string
+	Status       string
+	Limit        int
+}
+
+type SnapshotEvent struct {
+	ID         int64
+	SnapshotID int64
+	EventType  string
+	Actor      string
+	PayloadJSON string
+	OccurredAt time.Time
+}
+
+type CreateSnapshotEventParams struct {
+	SnapshotID  int64
+	EventType   string
+	Actor       string
+	PayloadJSON string
+	OccurredAt  time.Time
+}
+
+type SnapshotState struct {
+	ID         int64
+	SnapshotID int64
+	StateJSON  string
+	StateHash  string
+	CapturedAt time.Time
+}
+
+type CreateSnapshotStateParams struct {
+	SnapshotID int64
+	StateJSON  string
+	StateHash  string
+	CapturedAt time.Time
+}
+
+type SnapshotDecision struct {
+	ID           int64
+	SnapshotID   int64
+	DecisionType string
+	Outcome      string
+	Reasoning    string
+	Actor        string
+	DecidedAt    time.Time
+}
+
+type CreateSnapshotDecisionParams struct {
+	SnapshotID   int64
+	DecisionType string
+	Outcome      string
+	Reasoning    string
+	Actor        string
+	DecidedAt    time.Time
+}
+
+type SnapshotAnnotation struct {
+	ID             int64
+	SnapshotID     int64
+	AnnotationType string
+	Content        string
+	Actor          string
+	CreatedAt      time.Time
+}
+
+type CreateSnapshotAnnotationParams struct {
+	SnapshotID     int64
+	AnnotationType string
+	Content        string
+	Actor          string
+}
