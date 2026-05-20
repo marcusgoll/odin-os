@@ -18,6 +18,7 @@ func TestDefaultCatalogRegistersSkeletonAdapters(t *testing.T) {
 		"codex_headless":       contract.ExecutorClassPlanBackedCLI,
 		"claude_code_headless": contract.ExecutorClassPlanBackedCLI,
 		"gemini_cli_headless":  contract.ExecutorClassPlanBackedCLI,
+		"kimi_cli_headless":    contract.ExecutorClassPlanBackedCLI,
 		"sandcastle_headless":  contract.ExecutorClassPlanBackedCLI,
 		"openai_api":           contract.ExecutorClassAPI,
 		"anthropic_api":        contract.ExecutorClassAPI,
@@ -64,7 +65,7 @@ func TestRepoConfigResearchRouteUsesHarnessBackedLanesOnly(t *testing.T) {
 		t.Fatal("research route missing from repo config")
 	}
 
-	wantPreferred := []string{"codex_headless", "openrouter_api", "claude_code_headless", "kimi_cli_headless"}
+	wantPreferred := []string{"kimi_cli_headless", "openrouter_api"}
 	if len(research.Preferred) != len(wantPreferred) {
 		t.Fatalf("research.Preferred = %#v, want %#v", research.Preferred, wantPreferred)
 	}
@@ -73,7 +74,7 @@ func TestRepoConfigResearchRouteUsesHarnessBackedLanesOnly(t *testing.T) {
 			t.Fatalf("research.Preferred = %#v, want %#v", research.Preferred, wantPreferred)
 		}
 	}
-	wantFallback := []string{"codex_headless", "kimi_cli_headless"}
+	wantFallback := []string{"gemini_cli_headless", "openai_api", "google_api"}
 	if len(research.Fallback) != len(wantFallback) {
 		t.Fatalf("research.Fallback = %#v, want %#v", research.Fallback, wantFallback)
 	}

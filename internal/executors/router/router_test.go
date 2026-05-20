@@ -408,8 +408,8 @@ func TestConfiguredPolicyRoutesOnlyLowRiskFrontendBuildToOpenRouter(t *testing.T
 	if err != nil {
 		t.Fatalf("Select(elevated frontend) error = %v", err)
 	}
-	if elevated.ExecutorKey != "codex_headless" || elevated.ModelKey != "codex-latest" || elevated.RouteName != "elevated-frontend-build" {
-		t.Fatalf("elevated frontend decision = %+v, want Premium Codex elevated frontend route", elevated)
+	if elevated.ExecutorKey != "kimi_cli_headless" || elevated.ModelKey != "kimi-cli-latest" || elevated.RouteName != "elevated-frontend-build" {
+		t.Fatalf("elevated frontend decision = %+v, want Kimi CLI elevated frontend route", elevated)
 	}
 
 	backend, err := testSelector(cfg, registry).Select(context.Background(), contract.TaskSpec{
@@ -446,8 +446,8 @@ func TestConfiguredPolicyRoutesOnlyLowRiskFrontendBuildToOpenRouter(t *testing.T
 	if err != nil {
 		t.Fatalf("Select(elevated backend) error = %v", err)
 	}
-	if elevatedBackend.ExecutorKey != "codex_headless" || elevatedBackend.ModelKey != "codex-latest" || elevatedBackend.RouteName != "elevated-backend-build" {
-		t.Fatalf("elevated backend decision = %+v, want Premium Codex elevated backend route", elevatedBackend)
+	if elevatedBackend.ExecutorKey != "kimi_cli_headless" || elevatedBackend.ModelKey != "kimi-cli-latest" || elevatedBackend.RouteName != "elevated-backend-build" {
+		t.Fatalf("elevated backend decision = %+v, want Kimi CLI elevated backend route", elevatedBackend)
 	}
 }
 
@@ -667,8 +667,10 @@ func testSelector(cfg Config, registry ModelRegistry) Selector {
 		Config:        cfg,
 		ModelRegistry: registry,
 		Executors: map[string]contract.Executor{
-			"codex_headless": testExecutor("codex_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA}, []string{"project", "global"}),
-			"openrouter_api": testExecutor("openrouter_api", contract.ExecutorClassBroker, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
+			"codex_headless":       testExecutor("codex_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA}, []string{"project", "global"}),
+			"kimi_cli_headless":    testExecutor("kimi_cli_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
+			"gemini_cli_headless":  testExecutor("gemini_cli_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
+			"openrouter_api":       testExecutor("openrouter_api", contract.ExecutorClassBroker, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
 		},
 	}
 }
@@ -705,6 +707,21 @@ models:
     supported_features: [headless_plan, tools]
     context_window_tokens: 200000
     max_input_tokens: 160000
+    max_output_tokens: 40000
+    input_cost_per_million_tokens_usd: 0
+    output_cost_per_million_tokens_usd: 0
+    latency_tier: interactive
+    risk_tier: premium_judgment
+    allow_high_risk: true
+  - key: kimi-cli-latest
+    provider: moonshot
+    access: plan_backed_cli
+    adapter: kimi_cli_headless
+    capabilities: [judgment, code, frontend, backend, review, planning, tools]
+    supported_task_classes: [general, plan, build, frontend_build, backend_build, review, qa, research, test_writing, refactor, summarization, formatting]
+    supported_features: [headless_plan, tools, resume]
+    context_window_tokens: 262144
+    max_input_tokens: 200000
     max_output_tokens: 40000
     input_cost_per_million_tokens_usd: 0
     output_cost_per_million_tokens_usd: 0

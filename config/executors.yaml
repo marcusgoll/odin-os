@@ -4,13 +4,13 @@ executors:
   - key: codex_headless
     adapter: codex_headless
     class: plan_backed_cli
-    enabled: true
+    enabled: false
     priority: 10
     model_ref: codex-latest
   - key: claude_code_headless
     adapter: claude_code_headless
     class: plan_backed_cli
-    enabled: true
+    enabled: false
     priority: 20
     model_ref: claude-code-latest
   - key: gemini_cli_headless
@@ -64,7 +64,7 @@ routes:
       task_classes: [frontend_build]
       risk_classes: [low]
     preferred: [openrouter_api]
-    fallback: [codex_headless]
+    fallback: [kimi_cli_headless, gemini_cli_headless]
     model_ref_overrides:
       openrouter_api: openrouter-kimi-k2-6
   - name: elevated-frontend-build
@@ -73,8 +73,8 @@ routes:
       scopes: [project, new-project]
       task_classes: [frontend_build]
       risk_classes: [medium, high]
-    preferred: [codex_headless]
-    fallback: []
+    preferred: [kimi_cli_headless]
+    fallback: [gemini_cli_headless]
   - name: low-risk-backend-build
     match:
       task_kinds: [general, build]
@@ -82,7 +82,7 @@ routes:
       task_classes: [backend_build]
       risk_classes: [low]
     preferred: [openrouter_api]
-    fallback: [codex_headless]
+    fallback: [kimi_cli_headless, gemini_cli_headless]
     model_ref_overrides:
       openrouter_api: openrouter-kimi-k2-6
   - name: elevated-backend-build
@@ -91,17 +91,28 @@ routes:
       scopes: [project, new-project]
       task_classes: [backend_build]
       risk_classes: [medium, high]
-    preferred: [codex_headless]
-    fallback: []
+    preferred: [kimi_cli_headless]
+    fallback: [gemini_cli_headless]
+  - name: cheap-grunt
+    match:
+      task_kinds: [general, qa]
+      scopes: [global, odin-core, project, new-project]
+      risk_classes: [low]
+    preferred: [openrouter_api]
+    fallback: [gemini_cli_headless, openai_api]
+    model_ref_overrides:
+      openrouter_api: openrouter-cheap-general
   - name: default
     match:
       task_kinds: [general, plan, build, review, qa]
       scopes: [global, odin-core, project, new-project]
-    preferred: [codex_headless, openrouter_api, claude_code_headless, kimi_cli_headless]
-    fallback: [codex_headless, claude_code_headless, kimi_cli_headless, openai_api, google_api, xai_api, anthropic_api]
+    preferred: [kimi_cli_headless, openrouter_api]
+    fallback: [gemini_cli_headless, openai_api, google_api, xai_api]
+    model_ref_overrides:
+      openrouter_api: openrouter-kimi-k2-6
   - name: research
     match:
       task_kinds: [research]
       scopes: [global, project, odin-core]
-    preferred: [codex_headless, openrouter_api, claude_code_headless, kimi_cli_headless]
-    fallback: [codex_headless, kimi_cli_headless]
+    preferred: [kimi_cli_headless, openrouter_api]
+    fallback: [gemini_cli_headless, openai_api, google_api]
