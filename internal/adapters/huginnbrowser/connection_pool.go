@@ -18,6 +18,9 @@ func NewConnectionPool() *ConnectionPool {
 func (p *ConnectionPool) Register(id string, conn *websocket.Conn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if oldConn, exists := p.connections[id]; exists {
+		oldConn.Close()
+	}
 	p.connections[id] = conn
 }
 

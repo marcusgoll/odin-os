@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/subtle"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -10,6 +11,8 @@ import (
 )
 
 var upgrader = websocket.Upgrader{
+	// SECURITY: Tailscale provides network-layer auth, so origin checks are
+	// intentionally permissive. The API key provides the actual auth gate.
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
@@ -47,6 +50,7 @@ func (h *extensionWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.pool.Unregister(connID)
 
 	for {
+		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		var msg map[string]interface{}
 		if err := conn.ReadJSON(&msg); err != nil {
 			break

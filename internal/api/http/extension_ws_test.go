@@ -1,19 +1,22 @@
-package httpapi
+package httpapi_test
 
 import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"odin-os/internal/adapters/huginnbrowser"
+	httpapi "odin-os/internal/api/http"
 )
 
 func TestExtensionWSAuthRejectsMissingKey(t *testing.T) {
 	t.Parallel()
-	handler := newExtensionWSHandler("expected-key")
+	pool := huginnbrowser.NewConnectionPool()
+	handler := httpapi.NewExtensionWSHandlerWithPool("expected-key", pool)
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
@@ -26,7 +29,7 @@ func TestExtensionWSAuthRejectsMissingKey(t *testing.T) {
 func TestExtensionWSRoundTrip(t *testing.T) {
 	t.Parallel()
 	pool := huginnbrowser.NewConnectionPool()
-	handler := NewExtensionWSHandlerWithPool("expected-key", pool)
+	handler := httpapi.NewExtensionWSHandlerWithPool("expected-key", pool)
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
@@ -37,8 +40,16 @@ func TestExtensionWSRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 
-	// Verify connection is registered
-	require.Equal(t, 1, pool.Count())
+	// Verify connection is registered (retry to avoid race with server registration)
+	var count int
+	for i := 0; i < 10; i++ {
+		count = pool.Count()
+		if count == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.Equal(t, 1, count)
 
 	// Server sends a command; client echoes it back
 	cmd := map[string]string{"action": "ping"}
