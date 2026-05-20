@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,28 +50,36 @@ func TestExtensionDriverRunSendsRequestAndReturnsResponse(t *testing.T) {
 	pool.Register("test-conn", serverConn)
 
 	driver := NewExtensionDriver(pool, "test-conn")
-	req := Request{Objective: "scrape page", StartURLs: []string{"https://example.com"}}
+	req := Request{Objective: "scrape page", StartURLs: []string{"https://example.com"}, AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30}
 
 	// Run in goroutine because driver blocks waiting for response
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		// Simulate extension reading request and sending response
 		var received Request
 		err := clientConn.ReadJSON(&received)
-		require.NoError(t, err)
-		require.Equal(t, "scrape page", received.Objective)
+		assert.NoError(t, err)
+		assert.Equal(t, "scrape page", received.Objective)
 
 		resp := Response{Status: "success", AdapterKind: "extension"}
 		err = clientConn.WriteJSON(resp)
-		require.NoError(t, err)
+		assert.NoError(t, err)
 	}()
 
 	resp, err := driver.Run(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, "success", resp.Status)
 	require.Equal(t, "extension", resp.AdapterKind)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for mock extension goroutine")
+	}
 }
 
 func TestExtensionDriverRunReturnsErrorWhenOffline(t *testing.T) {
@@ -79,7 +88,31 @@ func TestExtensionDriverRunReturnsErrorWhenOffline(t *testing.T) {
 	driver := NewExtensionDriver(pool, "missing-conn")
 
 	ctx := context.Background()
-	_, err := driver.Run(ctx, Request{Objective: "test"})
+	_, err := driver.Run(ctx, Request{Objective: "test", StartURLs: []string{"https://example.com"}, AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "local_browser_offline")
+}
+
+func TestExtensionDriverRunRespectsShortDeadline(t *testing.T) {
+	t.Parallel()
+	pool := NewConnectionPool()
+
+	serverConn, clientConn := newMockWebSocketPair(t)
+	pool.Register("test-conn", serverConn)
+
+	driver := NewExtensionDriver(pool, "test-conn")
+	req := Request{Objective: "scrape page", StartURLs: []string{"https://example.com"}, AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := driver.Run(ctx, req)
+	require.Error(t, err)
+
+	// Drain the client side so the mock websocket goroutine can exit cleanly.
+	go func() {
+		var received Request
+		_ = clientConn.ReadJSON(&received)
+		_ = clientConn.WriteJSON(Response{Status: "success"})
+	}()
 }

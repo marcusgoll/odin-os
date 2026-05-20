@@ -21,17 +21,25 @@ func NewExtensionDriver(pool *ConnectionPool, connID string) *ExtensionDriver {
 }
 
 func (d *ExtensionDriver) Run(ctx context.Context, req Request) (Response, error) {
+	if err := validateRequest(req); err != nil {
+		return Response{}, err
+	}
+
 	conn, ok := d.pool.Get(d.connID)
 	if !ok {
 		return Response{}, fmt.Errorf("local_browser_offline: extension is not connected")
 	}
 
 	deadline := time.Now().Add(d.timeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
 	}
-	conn.SetWriteDeadline(deadline)
-	conn.SetReadDeadline(deadline)
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return Response{}, fmt.Errorf("extension_set_write_deadline_failed: %w", err)
+	}
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		return Response{}, fmt.Errorf("extension_set_read_deadline_failed: %w", err)
+	}
 
 	if err := conn.WriteJSON(req); err != nil {
 		return Response{}, fmt.Errorf("extension_send_failed: %w", err)
