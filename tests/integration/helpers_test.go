@@ -34,7 +34,12 @@ func sourceProjectRoot(t *testing.T) string {
 	if !ok {
 		t.Fatal("runtime.Caller() failed")
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("resolve project root symlink: %v", err)
+	}
+	return resolved
 }
 
 func projectRoot(t *testing.T) string {
