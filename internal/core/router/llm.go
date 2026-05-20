@@ -23,9 +23,9 @@ func NewLLMProvider(config Config, resolver ExecutorResolver) func(context.Conte
 		}
 
 		spec := contract.TaskSpec{
-			ID:    "skill-router-match",
-			Kind:  contract.TaskKindGeneral,
-			Scope: "repo",
+			ID:     "skill-router-match",
+			Kind:   contract.TaskKindGeneral,
+			Scope:  "repo",
 			Prompt: fmt.Sprintf("System: %s\n\nUser: %s", prompt.System, prompt.User),
 			Budget: contract.BudgetHints{
 				MaxInputTokens:  4000,

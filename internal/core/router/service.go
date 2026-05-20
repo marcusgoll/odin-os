@@ -148,7 +148,6 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 	}, nil
 }
 
-
 func (s *Service) Index() []IndexEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
