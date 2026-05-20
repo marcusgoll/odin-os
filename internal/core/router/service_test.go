@@ -240,3 +240,109 @@ func TestRefreshIndexFallsBackToSummary(t *testing.T) {
 		t.Errorf("IndexLine = %q, want %q", service.index[0].IndexLine, "Fallback summary")
 	}
 }
+
+func TestMatchMarkdownWrappedJSON(t *testing.T) {
+	service := &Service{
+		SkillsLister: func(ctx context.Context) ([]SkillSummary, error) {
+			return []SkillSummary{
+				{Key: "skill.alpha", IndexLine: "Alpha skill", Enabled: true},
+			}, nil
+		},
+		LLMProvider: func(ctx context.Context, p Prompt) (LLMResponse, error) {
+			body := []byte("```json\n" + `{"skill_key":"skill.alpha","confidence":0.92,"reasoning":"strong match"}` + "\n```")
+			return LLMResponse{Body: body}, nil
+		},
+		Config: Config{
+			HighConfidenceThreshold:   0.85,
+			MediumConfidenceThreshold: 0.60,
+		},
+	}
+
+	result, err := service.Match(context.Background(), MatchRequest{Task: "do alpha"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.SkillKey != "skill.alpha" {
+		t.Errorf("SkillKey = %q, want %q", result.SkillKey, "skill.alpha")
+	}
+	if result.Confidence != 0.92 {
+		t.Errorf("Confidence = %f, want 0.92", result.Confidence)
+	}
+}
+
+func TestMatchMarkdownWrappedJSONNoLang(t *testing.T) {
+	service := &Service{
+		SkillsLister: func(ctx context.Context) ([]SkillSummary, error) {
+			return []SkillSummary{
+				{Key: "skill.beta", IndexLine: "Beta skill", Enabled: true},
+			}, nil
+		},
+		LLMProvider: func(ctx context.Context, p Prompt) (LLMResponse, error) {
+			body := []byte("```\n" + `{"skill_key":"skill.beta","confidence":0.75,"reasoning":"decent match"}` + "\n```")
+			return LLMResponse{Body: body}, nil
+		},
+		Config: Config{
+			HighConfidenceThreshold:   0.85,
+			MediumConfidenceThreshold: 0.60,
+		},
+	}
+
+	result, err := service.Match(context.Background(), MatchRequest{Task: "do beta"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.SkillKey != "skill.beta" {
+		t.Errorf("SkillKey = %q, want %q", result.SkillKey, "skill.beta")
+	}
+	if result.Confidence != 0.75 {
+		t.Errorf("Confidence = %f, want 0.75", result.Confidence)
+	}
+}
+
+func TestExtractJSONFromMarkdown(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "json code block",
+			in:   "```json\n{\"a\":1}\n```",
+			want: "{\"a\":1}",
+		},
+		{
+			name: "no language tag",
+			in:   "```\n{\"a\":1}\n```",
+			want: "{\"a\":1}",
+		},
+		{
+			name: "raw json no fences",
+			in:   `{"a":1}`,
+			want: `{"a":1}`,
+		},
+		{
+			name: "leading whitespace then fences",
+			in:   "  \n\n  ```json\n{\"a\":1}\n```\n",
+			want: "{\"a\":1}",
+		},
+		{
+			name: "text before fences",
+			in:   "Here is the result:\n```json\n{\"a\":1}\n```",
+			want: "{\"a\":1}",
+		},
+		{
+			name: "no closing fence falls back",
+			in:   "```json\n{\"a\":1}",
+			want: "```json\n{\"a\":1}",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := extractJSONFromMarkdown(tt.in)
+			if got != tt.want {
+				t.Errorf("extractJSONFromMarkdown(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}

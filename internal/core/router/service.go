@@ -95,7 +95,8 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 		StructuredInput map[string]any `json:"structured_input"`
 		Reasoning       string         `json:"reasoning"`
 	}
-	if err := json.Unmarshal(resp.Body, &raw); err != nil {
+	body := extractJSONFromMarkdown(string(resp.Body))
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
 		return MatchResult{
 			Confidence: 0.0,
 			Reasoning:  fmt.Sprintf("unmarshal error: %v", err),
@@ -146,6 +147,33 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 		Reasoning:        raw.Reasoning,
 		MatchedIndexLine: entry.IndexLine,
 	}, nil
+}
+
+// extractJSONFromMarkdown strips markdown code fences and returns the raw JSON
+// content. If no fenced block is found, the original text is returned trimmed.
+func extractJSONFromMarkdown(text string) string {
+	text = strings.TrimSpace(text)
+
+	// Look for ```json ... ``` or ``` ... ```
+	start := strings.Index(text, "```")
+	if start == -1 {
+		return text
+	}
+
+	// Skip past the opening fence (including optional language tag)
+	rest := text[start+3:]
+	rest = strings.TrimLeft(rest, " \t")
+	if idx := strings.IndexFunc(rest, func(r rune) bool { return r == '\n' || r == '\r' }); idx != -1 {
+		rest = rest[idx:]
+	}
+	rest = strings.TrimLeft(rest, "\n\r")
+
+	end := strings.Index(rest, "```")
+	if end == -1 {
+		return text
+	}
+
+	return strings.TrimSpace(rest[:end])
 }
 
 func (s *Service) Index() []IndexEntry {
