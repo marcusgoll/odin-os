@@ -2054,6 +2054,15 @@ func newRouterService(cfg appconfig.RouterSettings, app bootstrap.App) *router.S
 			MaxRetries:                cfg.MaxRetries,
 		},
 	}
+	for _, m := range app.ModelRegistry.Models {
+		if m.Key == cfg.ModelKey {
+			svc.Config.ProviderModelID = m.ProviderModelID
+			if m.LiveProviderModelID != "" {
+				svc.Config.ProviderModelID = m.LiveProviderModelID
+			}
+			break
+		}
+	}
 	resolver := &executorResolver{
 		models:    app.ModelRegistry.Models,
 		executors: app.Executors,
@@ -2513,7 +2522,7 @@ func runIntakeReviewDecision(ctx context.Context, app bootstrap.App, command com
 			summary = "Duplicate raw intake acknowledged; no duplicate work item created"
 			break
 		}
-		if item.Status != "review_required" && item.Status != "skill_match_pending_review" {
+		if item.Status != "review_required" && item.Status != "skill_match_pending_review" && item.Status != "routed_to_skill" {
 			return fmt.Errorf("intake %s cannot be accepted into work from status %s", rawIntakeKey(item.ID), item.Status)
 		}
 		if item.Status == "review_required" && !isAcceptableIntakeDraftArtifact(notes.DraftArtifact) {

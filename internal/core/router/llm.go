@@ -34,6 +34,10 @@ func NewLLMProvider(config Config, resolver ExecutorResolver) func(context.Conte
 			Requirements: contract.Requirements{
 				AllowedClasses: []contract.ExecutorClass{contract.ExecutorClassAPI, contract.ExecutorClassBroker},
 			},
+			Metadata: map[string]string{
+				"model_key":         config.ModelKey,
+				"provider_model_id": config.ProviderModelID,
+			},
 		}
 
 		var result contract.TaskResult

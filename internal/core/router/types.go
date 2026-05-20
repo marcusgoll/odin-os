@@ -4,6 +4,7 @@ type Config struct {
 	HighConfidenceThreshold   float64
 	MediumConfidenceThreshold float64
 	ModelKey                  string
+	ProviderModelID           string
 	MaxRetries                int
 }
 
