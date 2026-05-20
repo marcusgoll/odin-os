@@ -117,6 +117,7 @@ type Frontmatter struct {
 	Key                string            `yaml:"key"`
 	Title              string            `yaml:"title"`
 	Summary            string            `yaml:"summary"`
+	IndexLine          string            `yaml:"index_line"`
 	Status             string            `yaml:"status"`
 	Enabled            *bool             `yaml:"enabled"`
 	Tags               []string          `yaml:"tags"`

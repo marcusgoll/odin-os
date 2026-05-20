@@ -298,6 +298,14 @@ func validateSkillRuntimeContract(path string, diagnostics *[]registry.Diagnosti
 			fmt.Sprintf("skill timeout_seconds must be between 1 and %d", maxSkillTimeoutSeconds),
 		))
 	}
+
+	if frontmatter.IndexLine != "" && len(frontmatter.IndexLine) > 120 {
+		*diagnostics = append(*diagnostics, registry.ErrorDiagnostic(
+			path,
+			"index_line_too_long",
+			"skill index_line must be 120 characters or fewer",
+		))
+	}
 }
 
 func validateSkillPermissions(path string, diagnostics *[]registry.Diagnostic, permissions []string) {
