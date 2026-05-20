@@ -377,6 +377,12 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runMobilePreflight(cfg, args[1:], stdout)
 	case "browser":
 		return runBrowser(ctx, app, args[1:], stdout)
+	case "mcp":
+		apiBase := "http://localhost" + cfg.Service.HTTPAddr
+		if !strings.HasPrefix(apiBase, "http://") && !strings.HasPrefix(apiBase, "https://") {
+			apiBase = "http://" + strings.TrimPrefix(apiBase, "http://")
+		}
+		return commands.RunMCP(ctx, cfg.AdminToken, apiBase, args[1:], stdout)
 	case "transition":
 		return runTransition(ctx, app, args[1:], stdout)
 	case "task":
