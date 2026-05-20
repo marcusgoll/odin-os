@@ -2177,13 +2177,10 @@ func runDo(ctx context.Context, app bootstrap.App, args []string, stdout io.Writ
 		return fmt.Errorf("router match failed: %w", err)
 	}
 	if result.Confidence == 0 {
-		_, err := fmt.Fprintf(stdout, "No matching skill found. Reasoning: %s
-", result.Reasoning)
+		_, err := fmt.Fprintf(stdout, "No matching skill found. Reasoning: %s\n", result.Reasoning)
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "Matched skill: %s (confidence: %.2f)
-  Reasoning: %s
-", result.SkillKey, result.Confidence, result.Reasoning)
+	_, err = fmt.Fprintf(stdout, "Matched skill: %s (confidence: %.2f)\n  Reasoning: %s\n", result.SkillKey, result.Confidence, result.Reasoning)
 	return err
 }
 
