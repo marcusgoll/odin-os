@@ -86,7 +86,7 @@ func TestServiceRespondUsesExecutorBackedFallback(t *testing.T) {
 	if result.ExecutorKey == "" {
 		t.Fatalf("ExecutorKey = %q, want executor-backed response", result.ExecutorKey)
 	}
-	if !strings.Contains(result.Answer, "codex_headless") {
+	if !strings.Contains(result.Answer, "kimi_cli_headless") {
 		t.Fatalf("Answer = %q, want executor-backed output", result.Answer)
 	}
 }
@@ -404,7 +404,7 @@ func newTestService(t *testing.T) (Service, *sqlite.Store) {
 func configureConversationHarnessDriver(t *testing.T) {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "codex-driver.sh")
+	path := filepath.Join(t.TempDir(), "kimi-driver.sh")
 	if err := os.WriteFile(path, []byte(`#!/usr/bin/env bash
 payload="$(cat)"
 PAYLOAD="$payload" python3 - <<'PY'
@@ -416,7 +416,7 @@ action = request.get("action")
 if action == "health":
     print(json.dumps({"status":"healthy","details":"conversation test driver healthy"}))
 else:
-    print(json.dumps({"status":"completed","output":"codex_headless says hello","handle":{"external_id":"fixture-driver"}}))
+    print(json.dumps({"status":"completed","output":"kimi_cli_headless says hello","handle":{"external_id":"fixture-driver"}}))
 PY
 `), 0o755); err != nil {
 		t.Fatalf("WriteFile(driver) error = %v", err)
@@ -424,7 +424,7 @@ PY
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatalf("Chmod(driver) error = %v", err)
 	}
-	t.Setenv("ODIN_CODEX_DRIVER", path)
+	t.Setenv("ODIN_KIMI_DRIVER", path)
 }
 
 func mustLoadExecutorConfig(t *testing.T) router.Config {

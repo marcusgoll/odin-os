@@ -340,8 +340,8 @@ func mustLoadExecutionConfig(t *testing.T) router.Config {
 
 func testExecutionExecutors() map[string]contract.Executor {
 	return map[string]contract.Executor{
-		"codex_headless": executionTestExecutor{
-			key: "codex_headless",
+		"kimi_cli_headless": executionTestExecutor{
+			key: "kimi_cli_headless",
 			result: contract.ExecutionResult{
 				Status: "completed",
 				Output: "task complete",

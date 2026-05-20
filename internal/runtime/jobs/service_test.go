@@ -547,8 +547,8 @@ func TestExecuteNextQueuedCompletesCutoverProjectTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("latestRunForTask() error = %v", err)
 	}
-	if run.Status != "completed" || run.Executor != "codex_headless" {
-		t.Fatalf("run = %+v, want completed codex_headless execution", run)
+	if run.Status != "completed" || run.Executor != "kimi_cli_headless" {
+		t.Fatalf("run = %+v, want completed kimi_cli_headless execution", run)
 	}
 }
 
@@ -631,7 +631,7 @@ func TestExecuteNextQueuedRecordsWorkerPanicAsFailedRun(t *testing.T) {
 		Store:    store,
 		Registry: registry,
 		Executors: map[string]contract.Executor{
-			"codex_headless": panicExecutor{},
+			"kimi_cli_headless": panicExecutor{},
 		},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
@@ -745,8 +745,8 @@ func TestExecuteNextQueuedUsesTypedFailureCodeFromExecutorResult(t *testing.T) {
 				Store:    store,
 				Registry: registry,
 				Executors: map[string]contract.Executor{
-					"codex_headless": jobTestExecutor{
-						key:    "codex_headless",
+					"kimi_cli_headless": jobTestExecutor{
+						key:    "kimi_cli_headless",
 						result: result,
 					},
 				},
@@ -859,8 +859,8 @@ func TestExecuteTaskWithRequestCompletesDirectTask(t *testing.T) {
 	if outcome.Task.Status != "completed" || outcome.Run.Status != "completed" {
 		t.Fatalf("ExecutionOutcome = %+v, want completed task and run", outcome)
 	}
-	if outcome.Run.Executor != "codex_headless" {
-		t.Fatalf("Run.Executor = %q, want codex_headless", outcome.Run.Executor)
+	if outcome.Run.Executor != "kimi_cli_headless" {
+		t.Fatalf("Run.Executor = %q, want kimi_cli_headless", outcome.Run.Executor)
 	}
 }
 
@@ -873,7 +873,7 @@ func TestExecuteTaskWithRequestDoesNotAcceptCallerSandboxIsolationForReadOnly(t 
 
 	registry := writeRegistry(t)
 	executor := &capturingJobExecutor{
-		key: "codex_headless",
+		key: "kimi_cli_headless",
 		result: contract.ExecutionResult{
 			Status: "completed",
 			Output: "task complete",
@@ -882,7 +882,7 @@ func TestExecuteTaskWithRequestDoesNotAcceptCallerSandboxIsolationForReadOnly(t 
 	service := Service{
 		Store:          store,
 		Registry:       registry,
-		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		Executors:      map[string]contract.Executor{"kimi_cli_headless": executor},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
 		Leases: leases.Manager{
@@ -970,7 +970,7 @@ func TestExecuteTaskWithRequestCreatesLeaseForMutatingTask(t *testing.T) {
 
 	registry := writeRegistry(t)
 	executor := &capturingJobExecutor{
-		key: "codex_headless",
+		key: "kimi_cli_headless",
 		result: contract.ExecutionResult{
 			Status: "completed",
 			Output: "task complete",
@@ -979,7 +979,7 @@ func TestExecuteTaskWithRequestCreatesLeaseForMutatingTask(t *testing.T) {
 	service := Service{
 		Store:          store,
 		Registry:       registry,
-		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		Executors:      map[string]contract.Executor{"kimi_cli_headless": executor},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
 		Leases: leases.Manager{
@@ -1048,12 +1048,12 @@ func TestExecuteTaskWithRequestWrapsExternalIntakeInRenderedPrompt(t *testing.T)
 	store := openJobStore(t)
 	defer store.Close()
 
-	capturing := &capturingPromptExecutor{key: "codex_headless"}
+	capturing := &capturingPromptExecutor{key: "kimi_cli_headless"}
 	registry := writeRegistryAllowingDirectAlphaMutation(t)
 	service := Service{
 		Store:              store,
 		Registry:           registry,
-		Executors:          map[string]contract.Executor{"codex_headless": capturing},
+		Executors:          map[string]contract.Executor{"kimi_cli_headless": capturing},
 		ExecutorConfig:     mustLoadExecutorConfig(t),
 		PromptRenderer:     testPromptRenderer(t),
 		PromptTemplateName: "go-orchestrator",
@@ -1137,12 +1137,12 @@ func TestExecuteTaskWithRequestRendersPersistedAcceptanceCriteria(t *testing.T) 
 	store := openJobStore(t)
 	defer store.Close()
 
-	capturing := &capturingPromptExecutor{key: "codex_headless"}
+	capturing := &capturingPromptExecutor{key: "kimi_cli_headless"}
 	registry := writeRegistryAllowingDirectAlphaMutation(t)
 	service := Service{
 		Store:              store,
 		Registry:           registry,
-		Executors:          map[string]contract.Executor{"codex_headless": capturing},
+		Executors:          map[string]contract.Executor{"kimi_cli_headless": capturing},
 		ExecutorConfig:     mustLoadExecutorConfig(t),
 		PromptRenderer:     testPromptRenderer(t),
 		PromptTemplateName: "go-orchestrator",
@@ -1218,7 +1218,7 @@ func TestExecuteTaskWithRequestRecordsWorkerPanicAsFailedRun(t *testing.T) {
 		Store:    store,
 		Registry: registry,
 		Executors: map[string]contract.Executor{
-			"codex_headless": panicExecutor{},
+			"kimi_cli_headless": panicExecutor{},
 		},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
@@ -1456,7 +1456,7 @@ func TestExecuteNextQueuedBlocksWhenExecutorHealthIsDegraded(t *testing.T) {
 		t.Fatalf("SetTransitionState(cutover) error = %v", err)
 	}
 	if _, err := store.RecordExecutorHealth(ctx, sqlite.RecordExecutorHealthParams{
-		Executor:    "codex_headless",
+		Executor:    "kimi_cli_headless",
 		Status:      "degraded",
 		LatencyMS:   0,
 		DetailsJSON: `{"source":"test"}`,
@@ -1575,7 +1575,7 @@ func TestDelegationAdmissionNarrowsChildPermissionsRelativeToParentAndCompanion(
 
 	run, err := store.StartRun(ctx, sqlite.StartRunParams{
 		TaskID:     task.ID,
-		Executor:   "codex_headless",
+		Executor:   "kimi_cli_headless",
 		Attempt:    1,
 		Status:     "running",
 		TaskStatus: "running",
@@ -1602,8 +1602,8 @@ func TestDelegationAdmissionNarrowsChildPermissionsRelativeToParentAndCompanion(
 		t.Fatalf("NarrowDelegationAdmission() error = %v", err)
 	}
 
-	if profile.Executor != "codex_headless" {
-		t.Fatalf("Executor = %q, want codex_headless", profile.Executor)
+	if profile.Executor != "kimi_cli_headless" {
+		t.Fatalf("Executor = %q, want kimi_cli_headless", profile.Executor)
 	}
 	wantTools := []string{"repo_read", "branch_proposal"}
 	if len(profile.AllowedTools) != len(wantTools) {
@@ -1670,7 +1670,7 @@ func TestInterruptDispatchCreatesResumableWakePacket(t *testing.T) {
 
 	run, err := store.StartRun(ctx, sqlite.StartRunParams{
 		TaskID:     task.ID,
-		Executor:   "codex_headless",
+		Executor:   "kimi_cli_headless",
 		Attempt:    1,
 		Status:     "running",
 		TaskStatus: "running",
@@ -1739,7 +1739,7 @@ func TestExecuteNextDispatchedRunRecoversStaleExecutingRun(t *testing.T) {
 	}
 	run, err := store.StartRun(ctx, sqlite.StartRunParams{
 		TaskID:     task.ID,
-		Executor:   "codex_headless",
+		Executor:   "kimi_cli_headless",
 		Attempt:    1,
 		Status:     "executing",
 		TaskStatus: "running",
@@ -1842,7 +1842,7 @@ func TestExecuteNextDispatchedRunKeepsFreshExecutingRunActive(t *testing.T) {
 	}
 	run, err := store.StartRun(ctx, sqlite.StartRunParams{
 		TaskID:     task.ID,
-		Executor:   "codex_headless",
+		Executor:   "kimi_cli_headless",
 		Attempt:    1,
 		Status:     "executing",
 		TaskStatus: "running",
@@ -2401,7 +2401,7 @@ func TestExecuteDispatchedRunUsesActiveWorktreeLeaseMetadata(t *testing.T) {
 
 	registry := writeRegistry(t)
 	executor := &capturingJobExecutor{
-		key: "codex_headless",
+		key: "kimi_cli_headless",
 		result: contract.ExecutionResult{
 			Status: "completed",
 			Output: "task complete",
@@ -2410,7 +2410,7 @@ func TestExecuteDispatchedRunUsesActiveWorktreeLeaseMetadata(t *testing.T) {
 	service := Service{
 		Store:          store,
 		Registry:       registry,
-		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		Executors:      map[string]contract.Executor{"kimi_cli_headless": executor},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
 		Leases: leases.Manager{
@@ -2494,8 +2494,8 @@ func TestDispatchTaskRunAttemptRecordsModelRoutingArtifact(t *testing.T) {
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		ModelRegistry:  mustLoadModelRegistry(t),
 		Executors: map[string]contract.Executor{
-			"codex_headless": jobTestExecutor{
-				key: "codex_headless",
+			"kimi_cli_headless": jobTestExecutor{
+				key: "kimi_cli_headless",
 				result: contract.ExecutionResult{
 					Status: "completed",
 					Output: "unused",
@@ -2552,8 +2552,8 @@ func TestDispatchTaskRunAttemptRecordsModelRoutingArtifact(t *testing.T) {
 	if details["model_key"] != "openrouter-kimi-k2-6" || details["provider_key"] != "openrouter" {
 		t.Fatalf("model routing details = %+v, want OpenRouter Kimi metadata", details)
 	}
-	if details["provider_model_id"] != "fixture/openrouter-kimi-k2-6" {
-		t.Fatalf("provider_model_id = %q, want fixture/openrouter-kimi-k2-6", details["provider_model_id"])
+	if details["provider_model_id"] != "moonshotai/kimi-k2.6" {
+		t.Fatalf("provider_model_id = %q, want moonshotai/kimi-k2.6", details["provider_model_id"])
 	}
 	if details["fallback_used"] != "false" {
 		t.Fatalf("fallback_used = %q, want false", details["fallback_used"])
@@ -2584,7 +2584,7 @@ func TestDispatchTaskRunAttemptRecordsModelRoutingArtifact(t *testing.T) {
 	if executionDetails["openrouter_request_constructed"] != "true" || executionDetails["network_access"] != "false" {
 		t.Fatalf("execution metadata = %+v, want constructed no-network proof", executionDetails)
 	}
-	if !strings.Contains(proof, "fixture/openrouter-kimi-k2-6") || !strings.Contains(proof, "[REDACTED]") {
+	if !strings.Contains(proof, "moonshotai/kimi-k2.6") || !strings.Contains(proof, "[REDACTED]") {
 		t.Fatalf("openrouter_request_json_redacted = %s, want fixture model and redactions", proof)
 	}
 	if !strings.Contains(proof, `"fixture_prompt_shape":"low_risk_backend_build"`) {
@@ -2604,7 +2604,7 @@ func TestExecuteDispatchedRunAddsSandboxEvidenceMetadata(t *testing.T) {
 
 	registry := writeRegistry(t)
 	executor := &capturingJobExecutor{
-		key: "codex_headless",
+		key: "kimi_cli_headless",
 		result: contract.ExecutionResult{
 			Status: "completed",
 			Output: "task complete",
@@ -2620,7 +2620,7 @@ func TestExecuteDispatchedRunAddsSandboxEvidenceMetadata(t *testing.T) {
 	service := Service{
 		Store:          store,
 		Registry:       registry,
-		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		Executors:      map[string]contract.Executor{"kimi_cli_headless": executor},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
 		Leases: leases.Manager{
@@ -2696,7 +2696,7 @@ func TestExecuteDispatchedRunDoesNotClaimSandboxIsolationForReadOnly(t *testing.
 
 	registry := writeRegistry(t)
 	executor := &capturingJobExecutor{
-		key: "codex_headless",
+		key: "kimi_cli_headless",
 		result: contract.ExecutionResult{
 			Status: "completed",
 			Output: "task complete",
@@ -2705,7 +2705,7 @@ func TestExecuteDispatchedRunDoesNotClaimSandboxIsolationForReadOnly(t *testing.
 	service := Service{
 		Store:          store,
 		Registry:       registry,
-		Executors:      map[string]contract.Executor{"codex_headless": executor},
+		Executors:      map[string]contract.Executor{"kimi_cli_headless": executor},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
 		Leases: leases.Manager{
@@ -2790,8 +2790,8 @@ func TestPreviewTaskRouteReturnsModelDecisionWithoutCreatingRun(t *testing.T) {
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		ModelRegistry:  mustLoadModelRegistry(t),
 		Executors: map[string]contract.Executor{
-			"codex_headless": jobTestExecutor{key: "codex_headless"},
-			"openrouter_api": openrouter_api.New(),
+			"kimi_cli_headless": jobTestExecutor{key: "kimi_cli_headless"},
+			"openrouter_api":    openrouter_api.New(),
 		},
 		Transitions: projects.Service{Store: store},
 		Leases: leases.Manager{
@@ -2845,11 +2845,11 @@ func TestPreviewTaskRouteReturnsModelDecisionWithoutCreatingRun(t *testing.T) {
 		t.Fatalf("PreviewTaskRoute(elevated) error = %v", err)
 	}
 	if elevated.Decision.RouteName != "elevated-backend-build" ||
-		elevated.Decision.ExecutorKey != "codex_headless" ||
-		elevated.Decision.ModelKey != "codex-latest" ||
+		elevated.Decision.ExecutorKey != "kimi_cli_headless" ||
+		elevated.Decision.ModelKey != "kimi-cli-latest" ||
 		elevated.Spec.TaskClass != "backend_build" ||
 		elevated.Spec.RiskClass != "medium" {
-		t.Fatalf("elevated preview = %+v / spec %+v, want Premium Codex backend route", elevated.Decision, elevated.Spec)
+		t.Fatalf("elevated preview = %+v / spec %+v, want Kimi CLI backend route", elevated.Decision, elevated.Spec)
 	}
 
 	var runCount int
@@ -3233,7 +3233,7 @@ func TestExecuteNextQueuedKeepsRunPreparingAndReleasesLeaseOnAdmissionFailure(t 
 		t.Fatalf("SetTransitionState(cutover) error = %v", err)
 	}
 	if _, err := store.RecordExecutorHealth(ctx, sqlite.RecordExecutorHealthParams{
-		Executor:    "codex_headless",
+		Executor:    "kimi_cli_headless",
 		Status:      "healthy",
 		LatencyMS:   0,
 		DetailsJSON: `{"source":"test"}`,
@@ -3348,7 +3348,7 @@ func TestExecuteNextQueuedRequeuesWhenFailedDispatchWakePacketCompactionFails(t 
 		t.Fatalf("SetTransitionState(cutover) error = %v", err)
 	}
 	if _, err := store.RecordExecutorHealth(ctx, sqlite.RecordExecutorHealthParams{
-		Executor:    "codex_headless",
+		Executor:    "kimi_cli_headless",
 		Status:      "healthy",
 		LatencyMS:   0,
 		DetailsJSON: `{"source":"test"}`,
@@ -3475,7 +3475,7 @@ func TestExecuteNextQueuedRequeuesTransientExecutorFailureWithBackoff(t *testing
 		Store:    store,
 		Registry: registry,
 		Executors: map[string]contract.Executor{
-			"codex_headless": transientFailureExecutor{},
+			"kimi_cli_headless": transientFailureExecutor{},
 		},
 		ExecutorConfig: mustLoadExecutorConfig(t),
 		Transitions:    projects.Service{Store: store},
@@ -3705,7 +3705,7 @@ func recordHealthyExecutorSample(t *testing.T, ctx context.Context, store *sqlit
 	t.Helper()
 
 	if _, err := store.RecordExecutorHealth(ctx, sqlite.RecordExecutorHealthParams{
-		Executor:    "codex_headless",
+		Executor:    "kimi_cli_headless",
 		Status:      "healthy",
 		LatencyMS:   0,
 		DetailsJSON: `{"source":"test"}`,
@@ -3921,8 +3921,8 @@ projects:
 
 func testJobExecutors() map[string]contract.Executor {
 	return map[string]contract.Executor{
-		"codex_headless": jobTestExecutor{
-			key: "codex_headless",
+		"kimi_cli_headless": jobTestExecutor{
+			key: "kimi_cli_headless",
 			result: contract.ExecutionResult{
 				Status: "completed",
 				Output: "task complete",
@@ -4136,7 +4136,7 @@ func (runner *capturingSkillInvocationRunner) RunSkillInvocationTask(ctx context
 
 type panicExecutor struct{}
 
-func (panicExecutor) Key() string { return "codex_headless" }
+func (panicExecutor) Key() string { return "kimi_cli_headless" }
 
 func (panicExecutor) Class() contract.ExecutorClass {
 	return contract.ExecutorClassPlanBackedCLI
@@ -4178,7 +4178,7 @@ func (panicExecutor) EstimateCost(context.Context, contract.TaskSpec) (contract.
 
 type transientFailureExecutor struct{}
 
-func (transientFailureExecutor) Key() string { return "codex_headless" }
+func (transientFailureExecutor) Key() string { return "kimi_cli_headless" }
 
 func (transientFailureExecutor) Class() contract.ExecutorClass {
 	return contract.ExecutorClassPlanBackedCLI

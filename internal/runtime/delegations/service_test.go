@@ -180,9 +180,9 @@ func TestPortalDeliveryAgentPreservesChildWorktreeLeaseOnFailure(t *testing.T) {
 
 	ctx := context.Background()
 	env := openDelegationEnvWithExecutors(t, map[string]contract.Executor{
-		"codex_headless": failingDelegationExecutor{
+		"kimi_cli_headless": failingDelegationExecutor{
 			StaticExecutor: contract.NewStaticExecutor(
-				"codex_headless",
+				"kimi_cli_headless",
 				contract.ExecutorClassPlanBackedCLI,
 				contract.HealthReport{Status: contract.HealthStatusHealthy},
 				contract.Capabilities{
@@ -283,7 +283,7 @@ func TestRegistryDelegatableAgentProfileCreatesChildWork(t *testing.T) {
 		first.MutationMode != "read_only" ||
 		first.ConvergenceMode != "merge" ||
 		first.ArtifactTarget != "report" ||
-		first.Executor != "codex_headless" {
+		first.Executor != "kimi_cli_headless" {
 		t.Fatalf("first delegation = %+v, want profile-derived research child", first)
 	}
 	var details map[string]string
@@ -552,7 +552,7 @@ func TestPortalDeliveryAgentRunsChildWavesConcurrently(t *testing.T) {
 
 	executor := newWaveTestExecutor()
 	env := openDelegationEnvWithExecutors(t, map[string]contract.Executor{
-		"codex_headless": executor,
+		"kimi_cli_headless": executor,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -621,9 +621,9 @@ func TestPortalDeliveryAgentFailsParentWhenChildWaveFails(t *testing.T) {
 
 	ctx := context.Background()
 	env := openDelegationEnvWithExecutors(t, map[string]contract.Executor{
-		"codex_headless": failingDelegationExecutor{
+		"kimi_cli_headless": failingDelegationExecutor{
 			StaticExecutor: contract.NewStaticExecutor(
-				"codex_headless",
+				"kimi_cli_headless",
 				contract.ExecutorClassPlanBackedCLI,
 				contract.HealthReport{Status: contract.HealthStatusHealthy},
 				contract.Capabilities{
@@ -747,7 +747,7 @@ func openDelegationEnvWithExecutors(t *testing.T, executors map[string]contract.
 	}); err != nil {
 		t.Fatalf("SetTransitionState(limited_action) error = %v", err)
 	}
-	recordHealthyDelegationExecutor(t, ctx, store, "codex_headless")
+	recordHealthyDelegationExecutor(t, ctx, store, "kimi_cli_headless")
 
 	delegationService := Service{
 		Store:            store,
@@ -782,9 +782,9 @@ func setDelegationProjectCutover(t *testing.T, ctx context.Context, env delegati
 
 func defaultDelegationExecutors() map[string]contract.Executor {
 	return map[string]contract.Executor{
-		"codex_headless": successfulDelegationExecutor{
+		"kimi_cli_headless": successfulDelegationExecutor{
 			StaticExecutor: contract.NewStaticExecutor(
-				"codex_headless",
+				"kimi_cli_headless",
 				contract.ExecutorClassPlanBackedCLI,
 				contract.HealthReport{Status: contract.HealthStatusHealthy},
 				contract.Capabilities{
@@ -845,7 +845,7 @@ func (successfulDelegationExecutor) EstimateCost(context.Context, contract.TaskS
 func newWaveTestExecutor() *waveTestExecutor {
 	return &waveTestExecutor{
 		StaticExecutor: contract.NewStaticExecutor(
-			"codex_headless",
+			"kimi_cli_headless",
 			contract.ExecutorClassPlanBackedCLI,
 			contract.HealthReport{Status: contract.HealthStatusHealthy},
 			contract.Capabilities{
@@ -1065,7 +1065,7 @@ func testDelegatableAgentProfile() registry.Item {
 					ActionKeyTemplate:  "{{portal_track}}:{{surface}}",
 					MutationModeSource: "intent",
 					ArtifactTarget:     "report",
-					Executor:           "codex_headless",
+					Executor:           "kimi_cli_headless",
 				},
 				{
 					DelegationKey:      "review",
@@ -1075,7 +1075,7 @@ func testDelegatableAgentProfile() registry.Item {
 					ActionKeyTemplate:  "review:{{portal_track}}:{{surface}}",
 					MutationModeSource: "intent",
 					ArtifactTarget:     "report",
-					Executor:           "codex_headless",
+					Executor:           "kimi_cli_headless",
 				},
 			},
 		},
@@ -1107,7 +1107,7 @@ func testCfiProsDelegatableAgentProfile() registry.Item {
 					MutationModeSource: "intent",
 					ConvergenceMode:    "review_gate",
 					ArtifactTarget:     "run_detail",
-					Executor:           "codex_headless",
+					Executor:           "kimi_cli_headless",
 				},
 			},
 		},

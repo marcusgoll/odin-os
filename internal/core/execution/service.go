@@ -84,6 +84,12 @@ func (service Service) ExecuteNextQueued(ctx context.Context) error {
 		_, _ = service.workItemService().Fail(ctx, task.ID)
 		return err
 	}
+	if strings.TrimSpace(decision.ProviderModelID) != "" {
+		spec.Metadata["provider_model_id"] = strings.TrimSpace(decision.ProviderModelID)
+	}
+	if strings.TrimSpace(decision.ModelKey) != "" {
+		spec.Metadata["model_key"] = strings.TrimSpace(decision.ModelKey)
+	}
 
 	attempt, err := service.nextRunAttempt(ctx, task.ID)
 	if err != nil {

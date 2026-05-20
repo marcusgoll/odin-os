@@ -2062,8 +2062,8 @@ func (service Service) defaultDelegationExecutor(preferred string) string {
 	if preferred != "" {
 		return preferred
 	}
-	if _, ok := service.Executors["codex_headless"]; ok {
-		return "codex_headless"
+	if _, ok := service.Executors["kimi_cli_headless"]; ok {
+		return "kimi_cli_headless"
 	}
 	if len(service.ExecutorConfig.Executors) > 0 {
 		for _, executor := range service.ExecutorConfig.Executors {
@@ -2072,7 +2072,7 @@ func (service Service) defaultDelegationExecutor(preferred string) string {
 			}
 		}
 	}
-	return "codex_headless"
+	return "kimi_cli_headless"
 }
 
 func taskKindForRouting(task sqlite.Task, intent executionIntent) contract.TaskKind {
