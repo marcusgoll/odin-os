@@ -526,6 +526,8 @@ func NewOperationalHandler(deps Dependencies) http.Handler {
 		writer.WriteHeader(http.StatusOK)
 		_, _ = writer.Write([]byte(metricsvc.Render(snapshot)))
 	})
+	extWS := newExtensionWSHandler(deps.AdminToken)
+	mux.HandleFunc("/ws/extension", extWS.ServeHTTP)
 	mux.HandleFunc("/workspace", func(writer http.ResponseWriter, request *http.Request) {
 		if deps.ReadModels == nil {
 			http.Error(writer, "read models unavailable", http.StatusServiceUnavailable)
