@@ -417,6 +417,28 @@ func TestParseBrowserSessionProfileArtifactStatusCommands(t *testing.T) {
 	}
 }
 
+func TestParseBrowserRunAcceptsTarget(t *testing.T) {
+	local, err := ParseBrowser([]string{"run", "--goal-id", "42", "--url", "https://example.com", "--target", "local", "--json"})
+	if err != nil {
+		t.Fatalf("ParseBrowser() error = %v", err)
+	}
+	if local.Target != "local" {
+		t.Fatalf("command.Target = %q, want local", local.Target)
+	}
+
+	remote, err := ParseBrowser([]string{"run", "--goal-id", "42", "--url", "https://example.com", "--target", "remote", "--json"})
+	if err != nil {
+		t.Fatalf("ParseBrowser() error = %v", err)
+	}
+	if remote.Target != "remote" {
+		t.Fatalf("command.Target = %q, want remote", remote.Target)
+	}
+
+	if _, err := ParseBrowser([]string{"run", "--goal-id", "42", "--url", "https://example.com", "--target", "invalid", "--json"}); err == nil {
+		t.Fatal("ParseBrowser(run invalid target) error = nil, want error")
+	}
+}
+
 func TestParseBrowserSessionProfileArtifactMaterializationCommands(t *testing.T) {
 	materialize, err := ParseBrowser([]string{
 		"session", "profile", "artifact", "materialize",

@@ -912,18 +912,16 @@ func writeBrowserExecutorFixture(t *testing.T, content string) string {
 }
 
 type recordingAdapter struct {
-	name        string
-	called      bool
-	request     huginnbrowser.Request
-	lastRequest huginnbrowser.Request
-	response    huginnbrowser.Response
-	err         error
+	name     string
+	called   bool
+	request  huginnbrowser.Request
+	response huginnbrowser.Response
+	err      error
 }
 
 func (adapter *recordingAdapter) Run(_ context.Context, request huginnbrowser.Request) (huginnbrowser.Response, error) {
 	adapter.called = true
 	adapter.request = request
-	adapter.lastRequest = request
 	if adapter.err != nil {
 		return huginnbrowser.Response{}, adapter.err
 	}
@@ -931,7 +929,6 @@ func (adapter *recordingAdapter) Run(_ context.Context, request huginnbrowser.Re
 }
 
 func TestServiceRunRoutesByTarget(t *testing.T) {
-	t.Parallel()
 	store := openBrowserTestStore(t)
 	defer store.Close()
 	ctx := context.Background()
@@ -947,14 +944,31 @@ func TestServiceRunRoutesByTarget(t *testing.T) {
 	}
 
 	// When target is remote, uses remote adapter
-	_, err = svc.Run(context.Background(), ReadOnlyTask{GoalID: goal.ID, Target: "remote", StartURLs: []string{"https://example.com"}, Objective: "test", AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30})
+	_, err = svc.Run(ctx, ReadOnlyTask{GoalID: goal.ID, Target: "remote", StartURLs: []string{"https://example.com"}, Objective: "test", AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30})
 	require.NoError(t, err)
-	require.Equal(t, "remote", remoteAdapter.lastRequest.Target)
+	require.True(t, remoteAdapter.called)
+	require.False(t, localAdapter.called)
+	require.Equal(t, "remote", remoteAdapter.request.Target)
+
+	// Reset for next assertion
+	remoteAdapter.called = false
 
 	// When target is local, uses local adapter
-	_, err = svc.Run(context.Background(), ReadOnlyTask{GoalID: goal.ID, Target: "local", StartURLs: []string{"https://example.com"}, Objective: "test", AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30})
+	_, err = svc.Run(ctx, ReadOnlyTask{GoalID: goal.ID, Target: "local", StartURLs: []string{"https://example.com"}, Objective: "test", AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30})
 	require.NoError(t, err)
-	require.Equal(t, "local", localAdapter.lastRequest.Target)
+	require.True(t, localAdapter.called)
+	require.False(t, remoteAdapter.called)
+	require.Equal(t, "local", localAdapter.request.Target)
+
+	// RunWorkEvidence also routes by target
+	task := createBrowserApprovalTask(t, store)
+	localAdapter.called = false
+
+	_, err = svc.RunWorkEvidence(ctx, WorkEvidenceTask{TaskID: task.ID, Target: "local", WorkerMode: "browser", StartURLs: []string{"https://example.com"}, Objective: "test", AllowedDomains: []string{"example.com"}, MaxPages: 1, MaxDurationSeconds: 30, EvidenceRequired: true, Actions: []string{"read"}})
+	require.NoError(t, err)
+	require.True(t, localAdapter.called)
+	require.False(t, remoteAdapter.called)
+	require.Equal(t, "local", localAdapter.request.Target)
 }
 
 type recordingMutationDriver struct {
