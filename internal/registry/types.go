@@ -231,6 +231,7 @@ type Item struct {
 	Team               TeamProfile
 	Strictness         string
 	AppliesTo          []string
+	IndexLine          string
 	LegacyInputSchema  map[string]any
 	LegacyOutputSchema map[string]any
 	HandlerType        string

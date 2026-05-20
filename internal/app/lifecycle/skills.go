@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"odin-os/internal/app/bootstrap"
+	appconfig "odin-os/internal/app/config"
 	"odin-os/internal/cli/commands"
 	"odin-os/internal/cli/scope"
 	clistate "odin-os/internal/cli/state"
@@ -24,7 +25,7 @@ import (
 	"odin-os/internal/telemetry/logs"
 )
 
-func runSkills(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+func runSkills(ctx context.Context, app bootstrap.App, cfg appconfig.Config, args []string, stdout io.Writer) error {
 	jsonOutput, remaining, err := consumeJSONFlag(args)
 	if err != nil {
 		return err
@@ -227,7 +228,7 @@ func runSkills(ctx context.Context, app bootstrap.App, args []string, stdout io.
 		if len(remaining) != 1 {
 			return fmt.Errorf("usage: odin skills index [--json]")
 		}
-		routerSvc := newRouterService(app.Config.Router, app)
+		routerSvc := newRouterService(cfg.Router, app)
 		if routerSvc == nil {
 			return fmt.Errorf("skill router is not enabled")
 		}

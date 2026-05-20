@@ -181,6 +181,7 @@ func compileItem(document registry.ParsedDocument) registry.Item {
 		Key:                key,
 		Title:              fallbackString(frontmatter.Title, name),
 		Summary:            frontmatter.Summary,
+		IndexLine:          frontmatter.IndexLine,
 		Status:             frontmatter.Status,
 		Enabled:            frontmatter.Enabled != nil && *frontmatter.Enabled,
 		Tags:               append([]string(nil), frontmatter.Tags...),

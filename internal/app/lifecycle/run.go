@@ -356,7 +356,7 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "snapshot":
 		return commands.RunSnapshot(ctx, app.Store, args[1:], stdout)
 	case "intake":
-		return runIntake(ctx, app, stdin, args[1:], stdout)
+		return runIntake(ctx, app, cfg, stdin, args[1:], stdout)
 	case "agenda":
 		now, err := runtimeNow()
 		if err != nil {
@@ -392,9 +392,9 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "scheduler":
 		return runScheduler(ctx, app, args[1:], stdout)
 	case "skills":
-		return runSkills(ctx, app, args[1:], stdout)
+		return runSkills(ctx, app, cfg, args[1:], stdout)
 	case "do":
-		return runDo(ctx, app, args[1:], stdout)
+		return runDo(ctx, app, cfg, args[1:], stdout)
 	case "design":
 		return runDesign(ctx, app, args[1:], stdout)
 	case "doctor":
@@ -1621,7 +1621,7 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 	return nil
 }
 
-func runIntake(ctx context.Context, app bootstrap.App, stdin io.Reader, args []string, stdout io.Writer) error {
+func runIntake(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdin io.Reader, args []string, stdout io.Writer) error {
 	jsonOutput, remaining, err := consumeJSONFlag(args)
 	if err != nil {
 		return err
@@ -1640,7 +1640,7 @@ func runIntake(ctx context.Context, app bootstrap.App, stdin io.Reader, args []s
 		return runRawIntake(ctx, app, stdin, command, jsonOutput || command.JSON, stdout)
 	}
 	if command.Name == "process" {
-		return runProcessIntake(ctx, app, command, jsonOutput || command.JSON, stdout)
+		return runProcessIntake(ctx, app, cfg, command, jsonOutput || command.JSON, stdout)
 	}
 	if command.Name == "review" {
 		return runReviewIntake(ctx, app, command, jsonOutput || command.JSON, stdout)
@@ -2027,23 +2027,18 @@ func newRouterService(cfg appconfig.RouterSettings, app bootstrap.App) *router.S
 	}
 	svc := &router.Service{
 		SkillsLister: func(ctx context.Context) ([]router.SkillSummary, error) {
-			snapshot, err := app.Registry.Snapshot(ctx)
-			if err != nil {
-				return nil, err
-			}
+			snapshot := app.RegistrySnapshot
 			var skills []router.SkillSummary
 			for _, item := range snapshot.ByKind[registry.KindSkill] {
 				enabled := true
-				if item.Frontmatter.Enabled != nil {
-					enabled = *item.Frontmatter.Enabled
-				}
+				enabled = item.Enabled
 				skills = append(skills, router.SkillSummary{
 					Key:        item.Key,
-					IndexLine:  item.Frontmatter.IndexLine,
-					Summary:    item.Frontmatter.Summary,
-					Tags:       item.Frontmatter.Tags,
-					AppliesTo:  item.Frontmatter.AppliesTo,
-					Strictness: item.Frontmatter.Strictness,
+					IndexLine:  item.IndexLine,
+					Summary:    item.Summary,
+					Tags:       item.Tags,
+					AppliesTo:  item.AppliesTo,
+					Strictness: item.Strictness,
 					Enabled:    enabled,
 				})
 			}
@@ -2093,12 +2088,12 @@ func (r *executorResolver) Resolve(modelKey string) (contract.Executor, bool) {
 	return exec, ok
 }
 
-func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.IntakeCommand, jsonOutput bool, stdout io.Writer) error {
+func runProcessIntake(ctx context.Context, app bootstrap.App, cfg appconfig.Config, command commands.IntakeCommand, jsonOutput bool, stdout io.Writer) error {
 	item, err := findRawIntakeItem(ctx, app.Store, command.ShowRef)
 	if err != nil {
 		return err
 	}
-	routerSvc := newRouterService(app.Config.Router, app)
+	routerSvc := newRouterService(cfg.Router, app)
 	outcome, err := buildIntakeProcessOutcome(ctx, app.Store, item, routerSvc)
 	if err != nil {
 		return err
@@ -2164,12 +2159,12 @@ func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.I
 	return err
 }
 
-func runDo(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+func runDo(ctx context.Context, app bootstrap.App, cfg appconfig.Config, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: odin do <task>")
 	}
 	task := strings.Join(args, " ")
-	routerSvc := newRouterService(app.Config.Router, app)
+	routerSvc := newRouterService(cfg.Router, app)
 	if routerSvc == nil {
 		_, err := fmt.Fprintln(stdout, "Skill router is not enabled")
 		return err
@@ -2959,7 +2954,7 @@ func buildIntakeProcessOutcome(ctx context.Context, store *sqlite.Store, item sq
 		matchResult, err := routerSvc.Match(ctx, router.MatchRequest{
 			Task: item.Subject + " " + item.Summary,
 			Context: map[string]any{
-				"actor": item.RequestedBy,
+				"actor": rawIntakeRequestedBy(item),
 				"scope": item.Scope,
 			},
 		})
@@ -3525,6 +3520,17 @@ func rawIntakeSourceFactsJSON(command commands.IntakeCommand, payloadJSON string
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+func rawIntakeRequestedBy(item sqlite.IntakeItem) string {
+	var facts map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(item.SourceFactsJSON), &facts); err != nil {
+		return ""
+	}
+	if by := rawStringFact(facts, "requested_by"); by != "" {
+		return by
+	}
+	return item.SourceFamily
 }
 
 func rawIntakeView(item sqlite.IntakeItem, includePayload bool) (rawIntakeItemView, error) {
