@@ -353,7 +353,7 @@ func ApplyBrowserEvidenceDetails(item *BrowserEvidenceSummary, details string) {
 
 func IsReviewableIntakeStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "review_required", "needs_clarification", "duplicate_linked_or_suppressed", "approval_required":
+	case "review_required", "needs_clarification", "duplicate_linked_or_suppressed", "approval_required", "skill_match_pending_review":
 		return true
 	default:
 		return false
