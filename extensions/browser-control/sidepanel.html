@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="header">
+    <span>🐦 Odin</span>
+    <span id="connection-status"><span class="status-dot status-disconnected"></span>Disconnected</span>
+  </div>
+
+  <div class="section">
+    <div class="label">Local Browser</div>
+    <div class="page-title" id="page-title">—</div>
+    <div class="page-url" id="page-url">—</div>
+    <div class="actions" id="local-actions">
+      <button data-action="screenshot">📸 Screenshot</button>
+      <button data-action="extract">📄 Extract</button>
+    </div>
+    <div class="task-card" id="local-task" style="display:none;">
+      <div class="task-status" id="local-task-status">No active task</div>
+      <div style="font-size:11px;color:#aaa;" id="local-task-detail"></div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div class="label">Remote Agent</div>
+      <span style="font-size:10px;color:#888;" id="remote-status">homelab ● idle</span>
+    </div>
+    <div class="screenshot-thumb" id="remote-screenshot">[No screenshot]</div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:6px;">Queue (<span id="queue-count">0</span>)</div>
+    <div style="font-size:11px;color:#888;margin-bottom:10px;" id="queue-status">No pending tasks</div>
+    <div class="actions">
+      <button id="btn-add-task">➕ Add Task</button>
+      <button id="btn-history">📜 History</button>
+    </div>
+  </div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>
