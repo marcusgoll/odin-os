@@ -40,7 +40,7 @@ func NewLLMProvider(config Config, resolver ExecutorResolver) func(context.Conte
 			},
 		}
 
-		var result contract.TaskResult
+		var result contract.ExecutionResult
 		var err error
 		for attempt := 0; attempt <= config.MaxRetries; attempt++ {
 			result, err = executor.RunTask(ctx, spec)
