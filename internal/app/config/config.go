@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -84,6 +85,15 @@ func Load(path string, repoRoot string, env map[string]string) (Config, error) {
 	}
 	if cfg.Router.MaxRetries == 0 {
 		cfg.Router.MaxRetries = 1
+	}
+	if cfg.Router.HighConfidenceThreshold < 0 || cfg.Router.HighConfidenceThreshold > 1 {
+		return Config{}, fmt.Errorf("router.high_confidence_threshold must be between 0 and 1")
+	}
+	if cfg.Router.MediumConfidenceThreshold < 0 || cfg.Router.MediumConfidenceThreshold > 1 {
+		return Config{}, fmt.Errorf("router.medium_confidence_threshold must be between 0 and 1")
+	}
+	if cfg.Router.HighConfidenceThreshold < cfg.Router.MediumConfidenceThreshold {
+		return Config{}, fmt.Errorf("router.high_confidence_threshold must be >= router.medium_confidence_threshold")
 	}
 	if cfg.Service.HTTPAddr == "" {
 		cfg.Service.HTTPAddr = "127.0.0.1:9443"

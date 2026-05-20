@@ -8,6 +8,7 @@ import (
 
 	"odin-os/internal/registry"
 	"odin-os/internal/skills/permissionspec"
+	"unicode/utf8"
 )
 
 const (
@@ -299,7 +300,7 @@ func validateSkillRuntimeContract(path string, diagnostics *[]registry.Diagnosti
 		))
 	}
 
-	if frontmatter.IndexLine != "" && len(frontmatter.IndexLine) > 120 {
+	if frontmatter.IndexLine != "" && utf8.RuneCountInString(frontmatter.IndexLine) > 120 {
 		*diagnostics = append(*diagnostics, registry.ErrorDiagnostic(
 			path,
 			"index_line_too_long",

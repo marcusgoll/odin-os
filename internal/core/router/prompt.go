@@ -16,11 +16,13 @@ func buildPrompt(index []IndexEntry, task string) Prompt {
 	b.WriteString("- Respond only with valid JSON matching the provided schema.\n\n")
 	b.WriteString("Available skills:\n")
 	for _, entry := range index {
-		b.WriteString(fmt.Sprintf("- key: %s\n  index_line: %s\n", entry.Key, entry.IndexLine))
+		line := strings.ReplaceAll(entry.IndexLine, "\n", " ")
+		line = strings.ReplaceAll(line, "\r", " ")
+		b.WriteString(fmt.Sprintf("- key: %s\n  index_line: %s\n", entry.Key, line))
 	}
 	b.WriteString(fmt.Sprintf("\nTask: %s\n\n", task))
 	b.WriteString("Respond with JSON:\n")
-	b.WriteString(`{"skill_key":"string","confidence":0.0-1.0,"structured_input":{...},"reasoning":"string"}` + "\n")
+	b.WriteString(`{"skill_key":"string","confidence":0.85,"structured_input":{},"reasoning":"string"}` + "\n")
 
 	return Prompt{
 		System: "You are a skill router for odin-os.",

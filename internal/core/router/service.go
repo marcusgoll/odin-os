@@ -117,6 +117,12 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 	}
 
 	confidence := raw.Confidence
+	if confidence < 0 {
+		confidence = 0
+	}
+	if confidence > 1 {
+		confidence = 1
+	}
 
 	s.mu.RLock()
 	skillStrictness := s.strictness[raw.SkillKey]
@@ -124,8 +130,13 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 
 	if req.ForceConfirm {
 		confidence = min(confidence, s.Config.MediumConfidenceThreshold)
-	} else if strings.ToLower(skillStrictness) == "rigid" {
-		confidence = min(confidence, s.Config.MediumConfidenceThreshold)
+	} else {
+		switch strings.ToLower(skillStrictness) {
+		case "rigid":
+			confidence = min(confidence, s.Config.MediumConfidenceThreshold)
+		case "review":
+			confidence = min(confidence, s.Config.HighConfidenceThreshold)
+		}
 	}
 
 	return MatchResult{
@@ -141,5 +152,14 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 func (s *Service) Index() []IndexEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]IndexEntry(nil), s.index...)
+	out := make([]IndexEntry, len(s.index))
+	for i, e := range s.index {
+		out[i] = IndexEntry{
+			Key:       e.Key,
+			IndexLine: e.IndexLine,
+			Tags:      append([]string(nil), e.Tags...),
+			AppliesTo: append([]string(nil), e.AppliesTo...),
+		}
+	}
+	return out
 }

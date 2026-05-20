@@ -2513,7 +2513,10 @@ func runIntakeReviewDecision(ctx context.Context, app bootstrap.App, command com
 			summary = "Duplicate raw intake acknowledged; no duplicate work item created"
 			break
 		}
-		if item.Status != "review_required" || !isAcceptableIntakeDraftArtifact(notes.DraftArtifact) {
+		if item.Status != "review_required" && item.Status != "skill_match_pending_review" {
+			return fmt.Errorf("intake %s cannot be accepted into work from status %s", rawIntakeKey(item.ID), item.Status)
+		}
+		if item.Status == "review_required" && !isAcceptableIntakeDraftArtifact(notes.DraftArtifact) {
 			return fmt.Errorf("intake %s cannot be accepted into work from status %s", rawIntakeKey(item.ID), item.Status)
 		}
 		if isDraftGoalArtifact(notes.DraftArtifact) {
@@ -2990,11 +2993,26 @@ func buildIntakeProcessOutcome(ctx context.Context, store *sqlite.Store, item sq
 				return outcome, nil
 			}
 			if matchResult.Confidence >= routerSvc.Config.MediumConfidenceThreshold {
-				notes.Routing = intakeRoutingResult{
-					Outcome:               "skill_match_pending_review",
+				inputJSON, _ := json.Marshal(matchResult.StructuredInput)
+				binding := skillbinding.Binding{
+					SkillKey:              matchResult.SkillKey,
+					InputJSON:             inputJSON,
+					SourceType:            "intake",
+					SourceID:              strconv.FormatInt(item.ID, 10),
+					SourceKey:             rawIntakeKey(item.ID),
+					Scope:                 item.Scope,
 					ProjectKey:            item.ScopeKey,
 					ExecutionIntent:       "read_only",
 					ExecutionIntentSource: "skill_router:medium_confidence",
+					ReviewState:           "skill_match_pending_review",
+				}
+				binding, _ = skillbinding.Normalize(binding)
+				notes.Routing = intakeRoutingResult{
+					Outcome:               "skill_match_pending_review",
+					ProjectKey:            item.ScopeKey,
+					ExecutionIntent:       binding.ExecutionIntent,
+					ExecutionIntentSource: binding.ExecutionIntentSource,
+					SkillInvocation:       &binding,
 				}
 				notes.DraftArtifact = &intakeDraftArtifact{
 					Kind:                  "skill_match_review",

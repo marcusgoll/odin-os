@@ -36,7 +36,17 @@ func NewLLMProvider(config Config, resolver ExecutorResolver) func(context.Conte
 			},
 		}
 
-		result, err := executor.RunTask(ctx, spec)
+		var result contract.TaskResult
+		var err error
+		for attempt := 0; attempt <= config.MaxRetries; attempt++ {
+			result, err = executor.RunTask(ctx, spec)
+			if err == nil {
+				break
+			}
+			if attempt < config.MaxRetries {
+				spec.ID = fmt.Sprintf("skill-router-match-retry-%d", attempt+1)
+			}
+		}
 		if err != nil {
 			return errorResponse(fmt.Sprintf("executor error: %v", err)), nil
 		}
