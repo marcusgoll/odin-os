@@ -30,7 +30,7 @@ func runSkills(ctx context.Context, app bootstrap.App, args []string, stdout io.
 		return err
 	}
 	if len(remaining) == 0 {
-		return fmt.Errorf("usage: odin skills [list|get|create|update|delete|invoke|run|artifacts|artifact] ... [--json]")
+		return fmt.Errorf("usage: odin skills [list|get|create|update|delete|invoke|run|artifacts|artifact|index] ... [--json]")
 	}
 
 	logger := logs.Logger{Writer: os.Stderr}
@@ -223,6 +223,27 @@ func runSkills(ctx context.Context, app bootstrap.App, args []string, stdout io.
 			return fmt.Errorf("usage: odin skills run <task-id|task-key> [--json]")
 		}
 		return runSkillInvocationBinding(ctx, app, service, remaining[1], jsonOutput, stdout)
+	case "index":
+		if len(remaining) != 1 {
+			return fmt.Errorf("usage: odin skills index [--json]")
+		}
+		routerSvc := newRouterService(app.Config.Router, app)
+		if routerSvc == nil {
+			return fmt.Errorf("skill router is not enabled")
+		}
+		if err := routerSvc.RefreshIndex(ctx); err != nil {
+			return err
+		}
+		if jsonOutput {
+			return commands.WriteJSON(stdout, routerSvc.Index())
+		}
+		for _, entry := range routerSvc.Index() {
+			_, err := fmt.Fprintf(stdout, "%s: %s\n", entry.Key, entry.IndexLine)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown skills subcommand: %s", remaining[0])
 	}
