@@ -2089,6 +2089,7 @@ func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.I
 		}
 	}
 	outcome.events = intakeProcessingEvents(item.ID, outcome.status, outcome.notes, outcome.canonicalIntakeItemID)
+	outcome.events = append(outcome.events, routerEventsFromOutcome(item.ID, outcome)...)
 	notesJSON, err := json.Marshal(outcome.notes)
 	if err != nil {
 		return err
@@ -2806,6 +2807,35 @@ type intakeProcessOutcome struct {
 	suppressionReason     string
 	notes                 intakeProcessingNotes
 	events                []sqlite.IntakeItemProcessingEvent
+}
+
+func routerEventsFromOutcome(itemID int64, outcome intakeProcessOutcome) []sqlite.IntakeItemProcessingEvent {
+	var events []sqlite.IntakeItemProcessingEvent
+	switch outcome.status {
+	case "routed_to_skill":
+		events = append(events, sqlite.IntakeItemProcessingEvent{
+			Type:    runtimeevents.EventSkillRouterMatched,
+			Stage:   "skill_router",
+			Result:  "high_confidence_match",
+			Payload: intakeProcessingAuditPayload(itemID, outcome.status, "skill_router", "high_confidence_match", outcome.notes, outcome.canonicalIntakeItemID),
+		})
+	case "skill_match_pending_review":
+		events = append(events, sqlite.IntakeItemProcessingEvent{
+			Type:    runtimeevents.EventSkillRouterReviewRequired,
+			Stage:   "skill_router",
+			Result:  "medium_confidence_match",
+			Payload: intakeProcessingAuditPayload(itemID, outcome.status, "skill_router", "medium_confidence_match", outcome.notes, outcome.canonicalIntakeItemID),
+		})
+	}
+	if outcome.notes.Routing.Outcome == "" || outcome.notes.Routing.Outcome == "draft_task" {
+		events = append(events, sqlite.IntakeItemProcessingEvent{
+			Type:    runtimeevents.EventSkillRouterFallback,
+			Stage:   "skill_router",
+			Result:  "no_match_or_low_confidence",
+			Payload: intakeProcessingAuditPayload(itemID, outcome.status, "skill_router", "no_match_or_low_confidence", outcome.notes, outcome.canonicalIntakeItemID),
+		})
+	}
+	return events
 }
 
 func buildIntakeProcessOutcome(ctx context.Context, store *sqlite.Store, item sqlite.IntakeItem, routerSvc *router.Service) (intakeProcessOutcome, error) {
