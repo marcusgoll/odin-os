@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,12 @@ type CompanionCommand struct {
 	Goal           string
 	Intent         string
 	JSON           bool
+	ProjectKey     string
+	TaskKey        string
+	Text           string
+	Summary        string
+	Details        string
+	BlockerID      int64
 }
 
 type CompanionView struct {
@@ -103,6 +110,21 @@ type CompanionListView struct {
 	Companions []CompanionView `json:"companions"`
 }
 
+type CommentView struct {
+	ID        int64     `json:"id"`
+	Author    string    `json:"author"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type BlockerView struct {
+	ID        int64     `json:"id"`
+	Author    string    `json:"author"`
+	Summary   string    `json:"summary"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type CompanionRunView struct {
 	CompanionKey          string         `json:"companion_key"`
 	Objective             string         `json:"objective"`
@@ -178,7 +200,7 @@ func ParseCompanion(args []string) (CompanionCommand, error) {
 
 	command := CompanionCommand{Name: strings.ToLower(args[0])}
 	switch command.Name {
-	case "create", "list", "get", "state", "capabilities", "run", "delegate":
+	case "create", "list", "get", "state", "capabilities", "run", "delegate", "comment", "block", "resolve-block":
 	default:
 		return CompanionCommand{}, fmt.Errorf("unsupported companion subcommand: %s", args[0])
 	}
@@ -254,6 +276,46 @@ func ParseCompanion(args []string) (CompanionCommand, error) {
 				return CompanionCommand{}, fmt.Errorf("duplicate --json flag")
 			}
 			command.JSON = true
+		case "--project":
+			if index+1 >= len(args) {
+				return CompanionCommand{}, fmt.Errorf("--project requires a value")
+			}
+			index++
+			command.ProjectKey = strings.TrimSpace(args[index])
+		case "--task":
+			if index+1 >= len(args) {
+				return CompanionCommand{}, fmt.Errorf("--task requires a value")
+			}
+			index++
+			command.TaskKey = strings.TrimSpace(args[index])
+		case "--text":
+			if index+1 >= len(args) {
+				return CompanionCommand{}, fmt.Errorf("--text requires a value")
+			}
+			index++
+			command.Text = strings.TrimSpace(args[index])
+		case "--summary":
+			if index+1 >= len(args) {
+				return CompanionCommand{}, fmt.Errorf("--summary requires a value")
+			}
+			index++
+			command.Summary = strings.TrimSpace(args[index])
+		case "--details":
+			if index+1 >= len(args) {
+				return CompanionCommand{}, fmt.Errorf("--details requires a value")
+			}
+			index++
+			command.Details = strings.TrimSpace(args[index])
+		case "--blocker-id":
+			if index+1 >= len(args) {
+				return CompanionCommand{}, fmt.Errorf("--blocker-id requires a value")
+			}
+			index++
+			blockerID, err := strconv.ParseInt(strings.TrimSpace(args[index]), 10, 64)
+			if err != nil {
+				return CompanionCommand{}, fmt.Errorf("--blocker-id must be an integer: %w", err)
+			}
+			command.BlockerID = blockerID
 		default:
 			if strings.HasPrefix(args[index], "--") {
 				return CompanionCommand{}, fmt.Errorf("unknown companion argument: %s", args[index])
@@ -368,6 +430,30 @@ func ParseCompanion(args []string) (CompanionCommand, error) {
 		}
 		if command.Intent == "" {
 			command.Intent = "read_only"
+		}
+	case "comment":
+		if command.ProjectKey == "" {
+			return CompanionCommand{}, fmt.Errorf("--project is required")
+		}
+		if command.TaskKey == "" {
+			return CompanionCommand{}, fmt.Errorf("--task is required")
+		}
+		if command.Text == "" {
+			return CompanionCommand{}, fmt.Errorf("--text is required")
+		}
+	case "block":
+		if command.ProjectKey == "" {
+			return CompanionCommand{}, fmt.Errorf("--project is required")
+		}
+		if command.TaskKey == "" {
+			return CompanionCommand{}, fmt.Errorf("--task is required")
+		}
+		if command.Summary == "" {
+			return CompanionCommand{}, fmt.Errorf("--summary is required")
+		}
+	case "resolve-block":
+		if command.BlockerID == 0 {
+			return CompanionCommand{}, fmt.Errorf("--blocker-id is required")
 		}
 	}
 

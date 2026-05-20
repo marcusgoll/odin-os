@@ -54,9 +54,13 @@ const (
 )
 
 type taskScopeContext struct {
-	projectKey    string
-	initiativeKey *string
-	companionKey  *string
+	projectKey     string
+	initiativeKey  *string
+	companionKey   *string
+	companionID    *int64
+	companionName  string
+	companionIcon  string
+	companionColor string
 }
 
 type View struct {
@@ -122,6 +126,12 @@ type InitiativeSummary struct {
 	BlockedWorkItemCount int     `json:"blocked_work_item_count"`
 }
 
+type CompanionDisplay struct {
+	Name  string `json:"name"`
+	Icon  string `json:"icon"`
+	Color string `json:"color"`
+}
+
 type WorkItemSummary struct {
 	ProjectKey            string                   `json:"project_key"`
 	InitiativeKey         *string                  `json:"initiative_key"`
@@ -137,6 +147,9 @@ type WorkItemSummary struct {
 	CurrentRunStatus      string                   `json:"current_run_status"`
 	RunAttempts           []RunAttemptSummary      `json:"run_attempts"`
 	BrowserEvidence       []BrowserEvidenceSummary `json:"browser_evidence,omitempty"`
+	CommentCount          int                      `json:"comment_count"`
+	OpenBlockerCount      int                      `json:"open_blocker_count"`
+	CompanionDisplay      *CompanionDisplay        `json:"companion_display,omitempty"`
 }
 
 type CompanionLane struct {
@@ -147,6 +160,9 @@ type CompanionLane struct {
 type CompanionSummary struct {
 	CompanionKey         string `json:"companion_key"`
 	Title                string `json:"title"`
+	DisplayName          string `json:"display_name"`
+	Icon                 string `json:"icon"`
+	Color                string `json:"color"`
 	Kind                 string `json:"kind"`
 	Status               string `json:"status"`
 	OwnedInitiativeCount int    `json:"owned_initiative_count"`
@@ -593,6 +609,16 @@ func (service Service) Build(ctx context.Context, resolved scope.Resolution) (Vi
 	if err != nil {
 		return View{}, err
 	}
+	commentCounts, _ := projections.ListTaskCommentCounts(ctx, service.Store.DB())
+	blockerCounts, _ := projections.ListTaskBlockerCounts(ctx, service.Store.DB())
+	commentCountByTaskID := make(map[int64]int, len(commentCounts))
+	for _, c := range commentCounts {
+		commentCountByTaskID[c.TaskID] = c.Count
+	}
+	blockerCountByTaskID := make(map[int64]int, len(blockerCounts))
+	for _, b := range blockerCounts {
+		blockerCountByTaskID[b.TaskID] = b.Count
+	}
 	taskProjectIndex := make(map[int64]string, len(taskViews))
 	for _, task := range taskViews {
 		taskProjectIndex[task.TaskID] = task.ProjectKey
@@ -600,6 +626,7 @@ func (service Service) Build(ctx context.Context, resolved scope.Resolution) (Vi
 	taskContextCache := make(map[int64]taskScopeContext, len(taskViews))
 	initiativeKeyCache := make(map[int64]string)
 	companionKeyCache := make(map[int64]string)
+	companionDisplayCache := make(map[int64]CompanionDisplay)
 	resolveTaskContext := func(taskID int64) (taskScopeContext, error) {
 		if cached, ok := taskContextCache[taskID]; ok {
 			return cached, nil
@@ -626,15 +653,31 @@ func (service Service) Build(ctx context.Context, resolved scope.Resolution) (Vi
 			}
 		}
 		if record.CompanionID != nil {
-			if key, ok := companionKeyCache[*record.CompanionID]; ok {
-				resolvedContext.companionKey = stringPtr(key)
+			resolvedContext.companionID = record.CompanionID
+			if display, ok := companionDisplayCache[*record.CompanionID]; ok {
+				resolvedContext.companionKey = stringPtr(companionKeyCache[*record.CompanionID])
+				resolvedContext.companionName = display.Name
+				resolvedContext.companionIcon = display.Icon
+				resolvedContext.companionColor = display.Color
 			} else {
 				companion, err := service.Store.GetCompanionByID(ctx, *record.CompanionID)
 				if err != nil {
 					return taskScopeContext{}, err
 				}
 				companionKeyCache[*record.CompanionID] = companion.Key
+				name := companion.DisplayName
+				if name == "" {
+					name = companion.Title
+				}
 				resolvedContext.companionKey = stringPtr(companion.Key)
+				resolvedContext.companionName = name
+				resolvedContext.companionIcon = companion.Icon
+				resolvedContext.companionColor = companion.Color
+				companionDisplayCache[*record.CompanionID] = CompanionDisplay{
+					Name:  name,
+					Icon:  companion.Icon,
+					Color: companion.Color,
+				}
 			}
 		}
 
@@ -786,6 +829,14 @@ func (service Service) Build(ctx context.Context, resolved scope.Resolution) (Vi
 		} else {
 			return View{}, err
 		}
+		var companionDisplay *CompanionDisplay
+		if taskContext.companionID != nil {
+			companionDisplay = &CompanionDisplay{
+				Name:  taskContext.companionName,
+				Icon:  taskContext.companionIcon,
+				Color: taskContext.companionColor,
+			}
+		}
 		view.WorkItems = append(view.WorkItems, WorkItemSummary{
 			ProjectKey:            task.ProjectKey,
 			InitiativeKey:         taskContext.initiativeKey,
@@ -801,6 +852,9 @@ func (service Service) Build(ctx context.Context, resolved scope.Resolution) (Vi
 			CurrentRunStatus:      task.CurrentRunStatus,
 			RunAttempts:           append([]RunAttemptSummary(nil), runAttemptsByTaskID[task.TaskID]...),
 			BrowserEvidence:       browserEvidence,
+			CommentCount:          commentCountByTaskID[task.TaskID],
+			OpenBlockerCount:      blockerCountByTaskID[task.TaskID],
+			CompanionDisplay:      companionDisplay,
 		})
 	}
 
@@ -919,6 +973,9 @@ func (service Service) Build(ctx context.Context, resolved scope.Resolution) (Vi
 		view.Companions.Items = append(view.Companions.Items, CompanionSummary{
 			CompanionKey:         companion.CompanionKey,
 			Title:                companion.Title,
+			DisplayName:          companion.DisplayName,
+			Icon:                 companion.Icon,
+			Color:                companion.Color,
 			Kind:                 companion.Kind,
 			Status:               companion.Status,
 			OwnedInitiativeCount: companion.OwnedInitiativeCount,

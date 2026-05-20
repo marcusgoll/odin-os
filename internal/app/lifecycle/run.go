@@ -33,7 +33,9 @@ import (
 	scope "odin-os/internal/cli/scope"
 	clistate "odin-os/internal/cli/state"
 	"odin-os/internal/cli/tui"
+	"odin-os/internal/core/blockers"
 	"odin-os/internal/core/capabilities"
+	"odin-os/internal/core/comments"
 	"odin-os/internal/core/companions"
 	"odin-os/internal/core/followups"
 	"odin-os/internal/core/initiatives"
@@ -4598,6 +4600,52 @@ func runCompanion(ctx context.Context, app bootstrap.App, args []string, stdout 
 			len(view.ChildDelegations),
 		)
 		return err
+	case "comment":
+		commentService := comments.Service{Store: app.Store}
+		project, err := app.Store.GetProjectByKey(ctx, command.ProjectKey)
+		if err != nil {
+			return fmt.Errorf("project not found: %w", err)
+		}
+		task, err := app.Store.GetTaskByProjectAndKey(ctx, project.ID, command.TaskKey)
+		if err != nil {
+			return fmt.Errorf("task not found: %w", err)
+		}
+		comment, err := commentService.CreateComment(ctx, comments.CreateCommentParams{
+			TaskID:            task.ID,
+			AuthorCompanionID: nil, // human operator
+			Body:              command.Text,
+		})
+		if err != nil {
+			return err
+		}
+		return commands.WriteJSON(stdout, commands.CommentView{ID: comment.ID, Body: comment.Body, CreatedAt: comment.CreatedAt})
+	case "block":
+		blockerService := blockers.Service{Store: app.Store}
+		project, err := app.Store.GetProjectByKey(ctx, command.ProjectKey)
+		if err != nil {
+			return fmt.Errorf("project not found: %w", err)
+		}
+		task, err := app.Store.GetTaskByProjectAndKey(ctx, project.ID, command.TaskKey)
+		if err != nil {
+			return fmt.Errorf("task not found: %w", err)
+		}
+		blocker, err := blockerService.CreateBlocker(ctx, blockers.CreateBlockerParams{
+			TaskID:            task.ID,
+			AuthorCompanionID: nil,
+			Summary:           command.Summary,
+			Details:           command.Details,
+		})
+		if err != nil {
+			return err
+		}
+		return commands.WriteJSON(stdout, commands.BlockerView{ID: blocker.ID, Summary: blocker.Summary, Status: blocker.Status, CreatedAt: blocker.CreatedAt})
+	case "resolve-block":
+		blockerService := blockers.Service{Store: app.Store}
+		blocker, err := blockerService.ResolveBlocker(ctx, blockers.ResolveBlockerParams{ID: command.BlockerID})
+		if err != nil {
+			return err
+		}
+		return commands.WriteJSON(stdout, commands.BlockerView{ID: blocker.ID, Summary: blocker.Summary, Status: blocker.Status, CreatedAt: blocker.CreatedAt})
 	default:
 		return fmt.Errorf("unsupported companion subcommand: %s", command.Name)
 	}
@@ -5727,6 +5775,78 @@ func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 			SystemProject: manifest.SystemProject,
 		},
 	})
+
+	switch command.Name {
+	case "comments":
+		commentService := comments.Service{Store: app.Store}
+		project, err := app.Store.GetProjectByKey(ctx, command.ProjectKey)
+		if err != nil {
+			return fmt.Errorf("project not found: %w", err)
+		}
+		task, err := app.Store.GetTaskByProjectAndKey(ctx, project.ID, command.TaskKey)
+		if err != nil {
+			return fmt.Errorf("task not found: %w", err)
+		}
+		list, err := commentService.ListComments(ctx, task.ID)
+		if err != nil {
+			return err
+		}
+		views := make([]clicommands.CommentView, 0, len(list))
+		for _, comment := range list {
+			author := "operator"
+			if comment.AuthorCompanionID != nil {
+				companion, err := app.Store.GetCompanionByID(ctx, *comment.AuthorCompanionID)
+				if err == nil {
+					author = companion.Title
+				}
+			}
+			views = append(views, clicommands.CommentView{
+				ID:        comment.ID,
+				Author:    author,
+				Body:      comment.Body,
+				CreatedAt: comment.CreatedAt,
+			})
+		}
+		return clicommands.WriteJSON(stdout, clicommands.TaskCommentsView{
+			TaskKey:  task.Key,
+			Comments: views,
+		})
+	case "blockers":
+		blockerService := blockers.Service{Store: app.Store}
+		project, err := app.Store.GetProjectByKey(ctx, command.ProjectKey)
+		if err != nil {
+			return fmt.Errorf("project not found: %w", err)
+		}
+		task, err := app.Store.GetTaskByProjectAndKey(ctx, project.ID, command.TaskKey)
+		if err != nil {
+			return fmt.Errorf("task not found: %w", err)
+		}
+		list, err := blockerService.ListBlockers(ctx, task.ID)
+		if err != nil {
+			return err
+		}
+		views := make([]clicommands.BlockerView, 0, len(list))
+		for _, blocker := range list {
+			author := "operator"
+			if blocker.AuthorCompanionID != nil {
+				companion, err := app.Store.GetCompanionByID(ctx, *blocker.AuthorCompanionID)
+				if err == nil {
+					author = companion.Title
+				}
+			}
+			views = append(views, clicommands.BlockerView{
+				ID:        blocker.ID,
+				Author:    author,
+				Summary:   blocker.Summary,
+				Status:    blocker.Status,
+				CreatedAt: blocker.CreatedAt,
+			})
+		}
+		return clicommands.WriteJSON(stdout, clicommands.TaskBlockersView{
+			TaskKey:  task.Key,
+			Blockers: views,
+		})
+	}
 
 	jobService := newJobService(app)
 	task, err := jobService.Service.CreateTask(ctx, jobs.CreateTaskParams{
