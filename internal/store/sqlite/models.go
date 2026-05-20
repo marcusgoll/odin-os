@@ -1854,6 +1854,8 @@ type CreateTaskCommentParams struct {
 
 type ListTaskCommentsParams struct {
 	TaskID int64
+	Limit  int
+	Offset int
 }
 
 type TaskCommentMention struct {
@@ -1896,6 +1898,8 @@ type ResolveTaskBlockerParams struct {
 
 type ListTaskBlockersParams struct {
 	TaskID int64
+	Limit  int
+	Offset int
 }
 
 type TeamTask struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -2475,5 +2476,147 @@ func TestAgentsAsTeammates_CRUD(t *testing.T) {
 	}
 	if blockers[0].Status != "resolved" {
 		t.Fatalf("blockers[0].Status = %q, want %q", blockers[0].Status, "resolved")
+	}
+}
+
+func TestAgentsAsTeammates_Pagination(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "odin.db"))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+
+	workspace, err := store.CreateWorkspace(ctx, CreateWorkspaceParams{
+		Key:                 "test-ws",
+		Name:                "Test Workspace",
+		OwnerRef:            "operator",
+		DefaultCompanionKey: "primary",
+		Status:              "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace() error = %v", err)
+	}
+
+	project, err := store.CreateProject(ctx, CreateProjectParams{
+		Key:           "odin-core",
+		Name:          "Odin Core",
+		Scope:         "odin-core",
+		GitRoot:       "/home/orchestrator/odin-os",
+		DefaultBranch: "main",
+		GitHubRepo:    "example/odin-os",
+		ManifestPath:  "config/projects.yaml",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject() error = %v", err)
+	}
+
+	companion, err := store.UpsertCompanion(ctx, UpsertCompanionParams{
+		WorkspaceID:         workspace.ID,
+		Key:                 "marcus",
+		Title:               "Marcus",
+		Kind:                "assistant",
+		Charter:             "Helpful assistant",
+		Status:              "active",
+		InitiativeScopeJSON: `{}`,
+		ToolPolicyJSON:      `{}`,
+		MemoryPolicyJSON:    `{}`,
+		PlanningPolicyJSON:  `{}`,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCompanion() error = %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "task-01",
+		Title:       "Test Task",
+		Status:      "queued",
+		Scope:       "odin-core",
+		RequestedBy: "operator",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+
+	// Create 55 comments
+	for i := 0; i < 55; i++ {
+		_, err := store.CreateTaskComment(ctx, CreateTaskCommentParams{
+			TaskID:            task.ID,
+			AuthorCompanionID: &companion.ID,
+			Body:              fmt.Sprintf("comment-%d", i),
+		})
+		if err != nil {
+			t.Fatalf("CreateTaskComment() error = %v", err)
+		}
+	}
+
+	// Default limit (50) when Limit=0
+	comments, err := store.ListTaskComments(ctx, ListTaskCommentsParams{TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("ListTaskComments() error = %v", err)
+	}
+	if len(comments) != 50 {
+		t.Fatalf("default limit: len(comments) = %d, want 50", len(comments))
+	}
+
+	// Explicit limit
+	comments, err = store.ListTaskComments(ctx, ListTaskCommentsParams{TaskID: task.ID, Limit: 10})
+	if err != nil {
+		t.Fatalf("ListTaskComments() error = %v", err)
+	}
+	if len(comments) != 10 {
+		t.Fatalf("limit=10: len(comments) = %d, want 10", len(comments))
+	}
+
+	// Limit clamped to 500 (only 55 exist, so we get 55)
+	comments, err = store.ListTaskComments(ctx, ListTaskCommentsParams{TaskID: task.ID, Limit: 1000})
+	if err != nil {
+		t.Fatalf("ListTaskComments() error = %v", err)
+	}
+	if len(comments) != 55 {
+		t.Fatalf("limit=1000 clamped: len(comments) = %d, want 55", len(comments))
+	}
+
+	// Offset
+	comments, err = store.ListTaskComments(ctx, ListTaskCommentsParams{TaskID: task.ID, Limit: 50, Offset: 50})
+	if err != nil {
+		t.Fatalf("ListTaskComments() error = %v", err)
+	}
+	if len(comments) != 5 {
+		t.Fatalf("offset=50: len(comments) = %d, want 5", len(comments))
+	}
+
+	// Create 10 blockers
+	for i := 0; i < 10; i++ {
+		_, err := store.CreateTaskBlocker(ctx, CreateTaskBlockerParams{
+			TaskID:            task.ID,
+			AuthorCompanionID: &companion.ID,
+			Summary:           fmt.Sprintf("blocker-%d", i),
+		})
+		if err != nil {
+			t.Fatalf("CreateTaskBlocker() error = %v", err)
+		}
+	}
+
+	// Blocker pagination
+	blockers, err := store.ListTaskBlockers(ctx, ListTaskBlockersParams{TaskID: task.ID, Limit: 5})
+	if err != nil {
+		t.Fatalf("ListTaskBlockers() error = %v", err)
+	}
+	if len(blockers) != 5 {
+		t.Fatalf("limit=5: len(blockers) = %d, want 5", len(blockers))
+	}
+
+	blockers, err = store.ListTaskBlockers(ctx, ListTaskBlockersParams{TaskID: task.ID, Limit: 5, Offset: 5})
+	if err != nil {
+		t.Fatalf("ListTaskBlockers() error = %v", err)
+	}
+	if len(blockers) != 5 {
+		t.Fatalf("offset=5: len(blockers) = %d, want 5", len(blockers))
 	}
 }

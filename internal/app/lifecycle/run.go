@@ -5571,7 +5571,11 @@ func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		if err != nil {
 			return fmt.Errorf("task not found: %w", err)
 		}
-		list, err := commentService.ListComments(ctx, task.ID)
+		list, err := commentService.ListComments(ctx, comments.ListCommentsParams{
+			TaskID: task.ID,
+			Limit:  command.Limit,
+			Offset: command.Offset,
+		})
 		if err != nil {
 			return err
 		}
@@ -5605,7 +5609,11 @@ func runTask(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		if err != nil {
 			return fmt.Errorf("task not found: %w", err)
 		}
-		list, err := blockerService.ListBlockers(ctx, task.ID)
+		list, err := blockerService.ListBlockers(ctx, blockers.ListBlockersParams{
+			TaskID: task.ID,
+			Limit:  command.Limit,
+			Offset: command.Offset,
+		})
 		if err != nil {
 			return err
 		}

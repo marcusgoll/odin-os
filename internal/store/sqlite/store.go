@@ -12033,10 +12033,24 @@ func (store *Store) CreateTaskComment(ctx context.Context, params CreateTaskComm
 	return TaskComment{ID: id, TaskID: params.TaskID, AuthorCompanionID: params.AuthorCompanionID, Body: params.Body, CreatedAt: now}, nil
 }
 
+func clampPagination(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
 func (store *Store) ListTaskComments(ctx context.Context, params ListTaskCommentsParams) ([]TaskComment, error) {
+	limit, offset := clampPagination(params.Limit, params.Offset)
 	rows, err := store.db.QueryContext(ctx,
-		`SELECT id, task_id, author_companion_id, body, created_at FROM task_comments WHERE task_id = ? ORDER BY created_at ASC, id ASC`,
-		params.TaskID)
+		`SELECT id, task_id, author_companion_id, body, created_at FROM task_comments WHERE task_id = ? ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`,
+		params.TaskID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -12134,13 +12148,15 @@ func (store *Store) ResolveTaskBlocker(ctx context.Context, params ResolveTaskBl
 }
 
 func (store *Store) ListTaskBlockers(ctx context.Context, params ListTaskBlockersParams) ([]TaskBlocker, error) {
+	limit, offset := clampPagination(params.Limit, params.Offset)
 	query := `SELECT id, task_id, author_companion_id, summary, details, status, created_at, resolved_at, resolved_by_companion_id FROM task_blockers`
 	var args []any
 	if params.TaskID > 0 {
 		query += ` WHERE task_id = ?`
 		args = append(args, params.TaskID)
 	}
-	query += ` ORDER BY created_at ASC, id ASC`
+	query += ` ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`
+	args = append(args, limit, offset)
 
 	rows, err := store.db.QueryContext(ctx, query, args...)
 	if err != nil {

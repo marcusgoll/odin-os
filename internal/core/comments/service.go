@@ -54,9 +54,19 @@ func (s Service) CreateComment(ctx context.Context, params CreateCommentParams) 
 	return comment, nil
 }
 
-func (s Service) ListComments(ctx context.Context, taskID int64) ([]sqlite.TaskComment, error) {
+type ListCommentsParams struct {
+	TaskID int64
+	Limit  int
+	Offset int
+}
+
+func (s Service) ListComments(ctx context.Context, params ListCommentsParams) ([]sqlite.TaskComment, error) {
 	if s.Store == nil {
 		return nil, fmt.Errorf("comment store is required")
 	}
-	return s.Store.ListTaskComments(ctx, sqlite.ListTaskCommentsParams{TaskID: taskID})
+	return s.Store.ListTaskComments(ctx, sqlite.ListTaskCommentsParams{
+		TaskID: params.TaskID,
+		Limit:  params.Limit,
+		Offset: params.Offset,
+	})
 }
