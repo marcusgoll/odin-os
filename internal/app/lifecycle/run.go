@@ -2054,7 +2054,32 @@ func newRouterService(cfg appconfig.RouterSettings, app bootstrap.App) *router.S
 			MaxRetries:                cfg.MaxRetries,
 		},
 	}
+	resolver := &executorResolver{
+		models:    app.ModelRegistry.Models,
+		executors: app.Executors,
+	}
+	svc.LLMProvider = router.NewLLMProvider(svc.Config, resolver)
 	return svc
+}
+
+type executorResolver struct {
+	models    []executorrouter.ModelConfig
+	executors map[string]contract.Executor
+}
+
+func (r *executorResolver) Resolve(modelKey string) (contract.Executor, bool) {
+	var adapter string
+	for _, m := range r.models {
+		if m.Key == modelKey {
+			adapter = m.Adapter
+			break
+		}
+	}
+	if adapter == "" {
+		return nil, false
+	}
+	exec, ok := r.executors[adapter]
+	return exec, ok
 }
 
 func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.IntakeCommand, jsonOutput bool, stdout io.Writer) error {
