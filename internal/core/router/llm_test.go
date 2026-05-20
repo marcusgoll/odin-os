@@ -12,7 +12,7 @@ type mockExecutor struct {
 	err    error
 }
 
-func (m *mockExecutor) Key() string   { return "mock" }
+func (m *mockExecutor) Key() string { return "mock" }
 func (m *mockExecutor) Class() contract.ExecutorClass {
 	return contract.ExecutorClassAPI
 }

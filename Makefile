@@ -10,7 +10,6 @@ format:
 fmt: format
 
 fmtcheck:
-	$(GOFMT) -l $(GOFILES)
 	@test -z "$$($(GOFMT) -l $(GOFILES))"
 
 lint:

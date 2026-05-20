@@ -16,9 +16,9 @@ func TestMatchHighConfidence(t *testing.T) {
 		},
 		LLMProvider: func(ctx context.Context, p Prompt) (LLMResponse, error) {
 			body, _ := json.Marshal(map[string]any{
-				"skill_key":   "skill.alpha",
-				"confidence":  0.92,
-				"reasoning":   "strong match",
+				"skill_key":  "skill.alpha",
+				"confidence": 0.92,
+				"reasoning":  "strong match",
 			})
 			return LLMResponse{Body: body}, nil
 		},
