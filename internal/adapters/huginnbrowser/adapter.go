@@ -257,7 +257,14 @@ func (adapter LiveAdapter) Run(ctx context.Context, request Request) (Response, 
 	return response, nil
 }
 
-func SelectAdapterFromEnv() Adapter {
+type AdapterDeps struct {
+	ExtensionDriver Adapter
+}
+
+func SelectAdapter(target string, deps AdapterDeps) Adapter {
+	if target == "local" && deps.ExtensionDriver != nil {
+		return deps.ExtensionDriver
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(AdapterEnvVar))) {
 	case "live", "huginn", "huginn_live":
 		return LiveAdapter{
@@ -268,6 +275,10 @@ func SelectAdapterFromEnv() Adapter {
 	default:
 		return StubAdapter{}
 	}
+}
+
+func SelectAdapterFromEnv() Adapter {
+	return SelectAdapter("remote", AdapterDeps{})
 }
 
 func liveFailure(status string, code string, message string, request Request, stdout string, stderr string, exitCodeValue int) Response {
