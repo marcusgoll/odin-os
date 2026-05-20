@@ -75,6 +75,12 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 	}
 
 	prompt := buildPrompt(idx, req.Task)
+	if s.LLMProvider == nil {
+		return MatchResult{
+			Confidence: 0.0,
+			Reasoning:  "llm provider not configured",
+		}, nil
+	}
 	resp, err := s.LLMProvider(ctx, prompt)
 	if err != nil {
 		return MatchResult{
