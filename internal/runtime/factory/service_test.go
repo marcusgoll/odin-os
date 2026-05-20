@@ -173,7 +173,7 @@ func TestPromoteAcceptedIntakeDefersHighRiskTitlesToJobsClassifier(t *testing.T)
 		Registry:       registry,
 		ExecutorConfig: loadFactoryExecutorConfig(t),
 		Executors: map[string]contract.Executor{
-			"codex_headless": contract.NewStaticExecutor("codex_headless", contract.ExecutorClassPlanBackedCLI, contract.HealthReport{Status: contract.HealthStatusHealthy}, contract.Capabilities{
+			"kimi_cli_headless": contract.NewStaticExecutor("kimi_cli_headless", contract.ExecutorClassPlanBackedCLI, contract.HealthReport{Status: contract.HealthStatusHealthy}, contract.Capabilities{
 				SupportsHeadlessPlan: true,
 				TaskKinds:            []contract.TaskKind{contract.TaskKindGeneral},
 				Scopes:               []string{"project", "odin-core", "new-project"},
@@ -295,7 +295,7 @@ func TestRecordPhaseEvidenceAppendsFactoryArtifact(t *testing.T) {
 	}
 	run, err := store.StartRun(ctx, sqlite.StartRunParams{
 		TaskID:     admission.Task.ID,
-		Executor:   "codex_headless",
+		Executor:   "kimi_cli_headless",
 		Attempt:    1,
 		Status:     "running",
 		TaskStatus: "running",
@@ -379,7 +379,7 @@ func TestStatusSummarizesFactoryPhases(t *testing.T) {
 	}
 	run, err := store.StartRun(ctx, sqlite.StartRunParams{
 		TaskID:     admission.Task.ID,
-		Executor:   "codex_headless",
+		Executor:   "kimi_cli_headless",
 		Attempt:    1,
 		Status:     "running",
 		TaskStatus: "running",
@@ -551,7 +551,7 @@ func TestAdmitOperatorStartBlocksGovernanceWorkBehindApproval(t *testing.T) {
 				Registry:       registry,
 				ExecutorConfig: loadFactoryExecutorConfig(t),
 				Executors: map[string]contract.Executor{
-					"codex_headless": contract.NewStaticExecutor("codex_headless", contract.ExecutorClassPlanBackedCLI, contract.HealthReport{Status: contract.HealthStatusHealthy}, contract.Capabilities{
+					"kimi_cli_headless": contract.NewStaticExecutor("kimi_cli_headless", contract.ExecutorClassPlanBackedCLI, contract.HealthReport{Status: contract.HealthStatusHealthy}, contract.Capabilities{
 						SupportsHeadlessPlan: true,
 						TaskKinds:            []contract.TaskKind{contract.TaskKindGeneral},
 						Scopes:               []string{"project", "odin-core", "new-project"},
