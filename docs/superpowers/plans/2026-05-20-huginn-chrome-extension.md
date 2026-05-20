@@ -1,4 +1,4 @@
-# Huginn Chrome Extension Implementation Plan
+# Browser Control Extension Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` for task-by-task execution or `superpowers:executing-plans` for inline execution. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -12,7 +12,22 @@
 
 **Verification Strategy:** Unit tests for Go backend (adapter, WS handler, MCP server). Manual + Playwright integration tests for the Chrome extension. E2E test verifying local task flow end-to-end.
 
-**Approval Source:** User-approved design spec via interactive brainstorming session.
+**Approval Source:** User-approved design spec via interactive brainstorming session, with grill-with-docs resolutions applied.
+
+---
+
+## Grill Resolutions
+
+The plan was stress-tested against `CONTEXT.md`, `docs/contracts/browser-session-handoff.md`, `docs/contracts/huginn-browser-plugin.md`, and `docs/adr/0001-canonical-authority.md`. The following resolutions were adopted:
+
+| Conflict | Resolution |
+|---|---|
+| **Approval Bypass** | Mutations (`click`, `type`, `submit`) still require an odin-os Approval Request. The side panel surfaces Approve/Reject buttons. Only the approved, immutable payload reaches the content script over WebSocket. Read-only actions flow directly. |
+| **Canonical Authority** | `ConnectionPool` is explicitly disposable transport cache. All authoritative state (tasks, evidence, approvals) remains in SQLite. |
+| **Hidden Automation** | Content script shows a visible page overlay during execution (`🔵 Odin: [action] — [Stop]`). Extension badge shows a blue dot. Actions use human-like pacing (200-500ms delays). |
+| **Profile Encryption** | Local Chrome profile (cookies, storage, credentials) NEVER leaves the local machine. Only evidence artifacts flow back to odin-os. Session/profile encryption applies only to the remote agent browser. |
+| **MCP Authority** | MCP server is a thin bridge over odin-os HTTP APIs. It does not own tool semantics or policy. Long-term: register browser capabilities in the Capability Gateway. |
+| **Branding** | User-facing surface: `browser-control`. Internal adapter: `huginnbrowser` (unchanged). |
 
 ---
 
@@ -47,25 +62,25 @@
   - Responsibility: `odin mcp serve` CLI command parsing and dispatch
   - Used by: `internal/app/lifecycle/run.go`
 
-- **Create:** `extensions/huginn/manifest.json`
+- **Create:** `extensions/browser-control/manifest.json`
   - Responsibility: Chrome Extension Manifest V3
 
-- **Create:** `extensions/huginn/background.js`
+- **Create:** `extensions/browser-control/background.js`
   - Responsibility: Service worker — WebSocket client, heartbeat, reconnect, message routing
 
-- **Create:** `extensions/huginn/content.js`
+- **Create:** `extensions/browser-control/content.js`
   - Responsibility: Content script — DOM action handlers (click, type, navigate, extract, screenshot)
 
-- **Create:** `extensions/huginn/sidepanel.html`
+- **Create:** `extensions/browser-control/sidepanel.html`
   - Responsibility: Side panel markup
 
-- **Create:** `extensions/huginn/sidepanel.js`
+- **Create:** `extensions/browser-control/sidepanel.js`
   - Responsibility: Side panel logic — polling, UI rendering, context-aware actions
 
-- **Create:** `extensions/huginn/styles.css`
+- **Create:** `extensions/browser-control/styles.css`
   - Responsibility: Side panel styles
 
-- **Create:** `extensions/huginn/README.md`
+- **Create:** `extensions/browser-control/README.md`
   - Responsibility: Extension setup and development instructions
 
 - **Modify:** `internal/adapters/huginnbrowser/adapter.go`
@@ -692,10 +707,10 @@ cd /home/orchestrator/repos/github/marcusgoll/odin-os && git commit -m "feat: Ex
 **Purpose:** Build the extension manifest, background worker, and content script.
 
 **Files:**
-- Create: `extensions/huginn/manifest.json`
-- Create: `extensions/huginn/background.js`
-- Create: `extensions/huginn/content.js`
-- Create: `extensions/huginn/README.md`
+- Create: `extensions/browser-control/manifest.json`
+- Create: `extensions/browser-control/background.js`
+- Create: `extensions/browser-control/content.js`
+- Create: `extensions/browser-control/README.md`
 
 **Acceptance Criteria:**
 - [ ] Manifest V3 with `sidePanel`, `scripting`, `tabs`, `storage`, `host` permissions
@@ -706,7 +721,7 @@ cd /home/orchestrator/repos/github/marcusgoll/odin-os && git commit -m "feat: Ex
 
 - [ ] **Step 1: Write the failing test**
 
-Create `extensions/huginn/test/background.test.js` (JSDOM-based):
+Create `extensions/browser-control/test/background.test.js` (JSDOM-based):
 
 ```javascript
 const { jest } = require('@jest/globals');
@@ -731,7 +746,7 @@ describe('Background Worker', () => {
 Run:
 
 ```bash
-cd /home/orchestrator/repos/github/marcusgoll/odin-os/extensions/huginn && npm test
+cd /home/orchestrator/repos/github/marcusgoll/odin-os/extensions/browser-control && npm test
 ```
 
 Expected:
@@ -742,12 +757,12 @@ FAIL: no test script defined
 
 - [ ] **Step 3: Implement the minimal change**
 
-Create `extensions/huginn/manifest.json`:
+Create `extensions/browser-control/manifest.json`:
 
 ```json
 {
   "manifest_version": 3,
-  "name": "Huginn Browser Agent",
+  "name": "Odin Browser Control",
   "version": "1.0.0",
   "description": "Connects your Chrome browser to odin-os for agentic browsing",
   "permissions": ["tabs", "activeTab", "scripting", "storage"],
@@ -771,7 +786,7 @@ Create `extensions/huginn/manifest.json`:
 }
 ```
 
-Create `extensions/huginn/background.js`:
+Create `extensions/browser-control/background.js`:
 
 ```javascript
 const WS_URL = 'wss://odin-os.tailnet:8080/ws/extension'; // configurable via storage
@@ -847,7 +862,7 @@ chrome.runtime.onInstalled.addListener(connect);
 connect();
 ```
 
-Create `extensions/huginn/content.js`:
+Create `extensions/browser-control/content.js`:
 
 ```javascript
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -904,7 +919,7 @@ Load extension manually in Chrome:
 1. Open `chrome://extensions/`
 2. Enable Developer mode
 3. Click "Load unpacked"
-4. Select `extensions/huginn/`
+4. Select `extensions/browser-control/`
 5. Verify service worker is active in extension details
 
 - [ ] **Step 5: Run broader relevant checks**
@@ -914,7 +929,7 @@ Verify no console errors in service worker. Open DevTools for service worker and
 - [ ] **Step 6: Commit**
 
 ```bash
-cd /home/orchestrator/repos/github/marcusgoll/odin-os && git add extensions/huginn/
+cd /home/orchestrator/repos/github/marcusgoll/odin-os && git add extensions/browser-control/
 cd /home/orchestrator/repos/github/marcusgoll/odin-os && git commit -m "feat: chrome extension manifest, background worker, and content script"
 ```
 
@@ -925,9 +940,9 @@ cd /home/orchestrator/repos/github/marcusgoll/odin-os && git commit -m "feat: ch
 **Purpose:** Build the unified dual-view side panel UI.
 
 **Files:**
-- Create: `extensions/huginn/sidepanel.html`
-- Create: `extensions/huginn/sidepanel.js`
-- Create: `extensions/huginn/styles.css`
+- Create: `extensions/browser-control/sidepanel.html`
+- Create: `extensions/browser-control/sidepanel.js`
+- Create: `extensions/browser-control/styles.css`
 
 **Acceptance Criteria:**
 - [ ] Side panel opens via Chrome Side Panel API
@@ -953,7 +968,7 @@ Load extension. Side panel shows blank or default Chrome error because files don
 
 - [ ] **Step 3: Implement the minimal change**
 
-Create `extensions/huginn/styles.css`:
+Create `extensions/browser-control/styles.css`:
 
 ```css
 body {
@@ -1051,7 +1066,7 @@ button:hover {
 }
 ```
 
-Create `extensions/huginn/sidepanel.html`:
+Create `extensions/browser-control/sidepanel.html`:
 
 ```html
 <!DOCTYPE html>
@@ -1062,7 +1077,7 @@ Create `extensions/huginn/sidepanel.html`:
 </head>
 <body>
   <div class="header">
-    <span>🐦 Huginn</span>
+    <span>🐦 Odin</span>
     <span id="connection-status"><span class="status-dot status-disconnected"></span>Disconnected</span>
   </div>
 
@@ -1099,7 +1114,7 @@ Create `extensions/huginn/sidepanel.html`:
 </html>
 ```
 
-Create `extensions/huginn/sidepanel.js`:
+Create `extensions/browser-control/sidepanel.js`:
 
 ```javascript
 const API_BASE = 'https://odin-os.tailnet:8080'; // configurable
@@ -1226,7 +1241,7 @@ Verify no console errors in side panel DevTools.
 - [ ] **Step 6: Commit**
 
 ```bash
-cd /home/orchestrator/repos/github/marcusgoll/odin-os && git add extensions/huginn/
+cd /home/orchestrator/repos/github/marcusgoll/odin-os && git add extensions/browser-control/
 cd /home/orchestrator/repos/github/marcusgoll/odin-os && git commit -m "feat: chrome extension side panel with dual-view UI"
 ```
 
@@ -1802,7 +1817,7 @@ No lint errors.
 - **Environment variable:** `ODIN_BROWSER_ADAPTER` can still be used; extension target overrides it when `--target=local` is passed.
 - **Extension setup:** User must generate an API key (`odin apikey create --name=chrome-extension`) and enter it in the extension options page.
 - **Tailscale:** Both laptop and homelab must be on the same Tailscale network.
-- **Chrome Extension loading:** Load unpacked from `extensions/huginn/` during development.
+- **Chrome Extension loading:** Load unpacked from `extensions/browser-control/` during development.
 - **MCP setup:** Add to Kimi/Claude MCP config: `{"command": "odin", "args": ["mcp", "serve"]}`.
 
 ---
