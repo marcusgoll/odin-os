@@ -74,7 +74,7 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 		}, nil
 	}
 
-	prompt := s.buildPrompt(req, idx)
+	prompt := buildPrompt(idx, req.Task)
 	resp, err := s.LLMProvider(ctx, prompt)
 	if err != nil {
 		return MatchResult{
@@ -131,20 +131,3 @@ func (s *Service) Match(ctx context.Context, req MatchRequest) (MatchResult, err
 	}, nil
 }
 
-func (s *Service) buildPrompt(req MatchRequest, index []IndexEntry) Prompt {
-	var sb strings.Builder
-	sb.WriteString("Available skills:\n")
-	for _, entry := range index {
-		sb.WriteString(fmt.Sprintf("- %s: %s\n", entry.Key, entry.IndexLine))
-	}
-	sb.WriteString(fmt.Sprintf("\nTask: %s\n", req.Task))
-	if len(req.Context) > 0 {
-		sb.WriteString(fmt.Sprintf("Context: %v\n", req.Context))
-	}
-	sb.WriteString("\nRespond with JSON containing: skill_key, confidence (0.0-1.0), structured_input, reasoning.\n")
-
-	return Prompt{
-		System: "You are a skill router. Select the best matching skill for the given task.",
-		User:   sb.String(),
-	}
-}
