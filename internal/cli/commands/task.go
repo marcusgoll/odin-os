@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -12,6 +13,8 @@ type TaskCommand struct {
 	Title              string
 	AcceptanceCriteria []string
 	JSON               bool
+	Limit              int
+	Offset             int
 }
 
 type TaskCreateView struct {
@@ -45,7 +48,7 @@ type TaskBlockersView struct {
 
 func ParseTask(args []string) (TaskCommand, error) {
 	if len(args) == 0 {
-		return TaskCommand{}, fmt.Errorf("usage: odin task <create|run|comments|blockers> --project <key> [--title <title>] [--acceptance <criterion>] [--json]")
+		return TaskCommand{}, fmt.Errorf("usage: odin task <create|run|comments|blockers> --project <key> [--title <title>] [--acceptance <criterion>] [--json] [--limit <n>] [--offset <n>]")
 	}
 
 	command := TaskCommand{Name: strings.ToLower(args[0])}
@@ -89,6 +92,26 @@ func ParseTask(args []string) (TaskCommand, error) {
 			}
 			index++
 			command.TaskKey = strings.TrimSpace(args[index])
+		case "--limit":
+			if index+1 >= len(args) {
+				return TaskCommand{}, fmt.Errorf("--limit requires a value")
+			}
+			index++
+			val, err := strconv.Atoi(strings.TrimSpace(args[index]))
+			if err != nil || val < 0 {
+				return TaskCommand{}, fmt.Errorf("--limit must be a non-negative integer")
+			}
+			command.Limit = val
+		case "--offset":
+			if index+1 >= len(args) {
+				return TaskCommand{}, fmt.Errorf("--offset requires a value")
+			}
+			index++
+			val, err := strconv.Atoi(strings.TrimSpace(args[index]))
+			if err != nil || val < 0 {
+				return TaskCommand{}, fmt.Errorf("--offset must be a non-negative integer")
+			}
+			command.Offset = val
 		default:
 			return TaskCommand{}, fmt.Errorf("unknown task argument: %s", args[index])
 		}

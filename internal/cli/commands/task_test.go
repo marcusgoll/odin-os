@@ -75,3 +75,27 @@ func TestParseTask_Blockers(t *testing.T) {
 	require.Equal(t, "odin", cmd.ProjectKey)
 	require.Equal(t, "ODN-123", cmd.TaskKey)
 }
+
+func TestParseTask_CommentsWithPagination(t *testing.T) {
+	cmd, err := ParseTask([]string{"comments", "--project", "odin", "--task", "ODN-123", "--limit", "10", "--offset", "5"})
+	require.NoError(t, err)
+	require.Equal(t, 10, cmd.Limit)
+	require.Equal(t, 5, cmd.Offset)
+}
+
+func TestParseTask_BlockersWithPagination(t *testing.T) {
+	cmd, err := ParseTask([]string{"blockers", "--project", "odin", "--task", "ODN-123", "--limit", "25", "--offset", "0"})
+	require.NoError(t, err)
+	require.Equal(t, 25, cmd.Limit)
+	require.Equal(t, 0, cmd.Offset)
+}
+
+func TestParseTask_RejectsNegativeLimit(t *testing.T) {
+	_, err := ParseTask([]string{"comments", "--project", "odin", "--task", "ODN-123", "--limit", "-1"})
+	require.Error(t, err)
+}
+
+func TestParseTask_RejectsNegativeOffset(t *testing.T) {
+	_, err := ParseTask([]string{"blockers", "--project", "odin", "--task", "ODN-123", "--offset", "-1"})
+	require.Error(t, err)
+}

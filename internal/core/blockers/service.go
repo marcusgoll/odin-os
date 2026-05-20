@@ -48,9 +48,19 @@ func (s Service) ResolveBlocker(ctx context.Context, params ResolveBlockerParams
 	})
 }
 
-func (s Service) ListBlockers(ctx context.Context, taskID int64) ([]sqlite.TaskBlocker, error) {
+type ListBlockersParams struct {
+	TaskID int64
+	Limit  int
+	Offset int
+}
+
+func (s Service) ListBlockers(ctx context.Context, params ListBlockersParams) ([]sqlite.TaskBlocker, error) {
 	if s.Store == nil {
 		return nil, fmt.Errorf("blocker store is required")
 	}
-	return s.Store.ListTaskBlockers(ctx, sqlite.ListTaskBlockersParams{TaskID: taskID})
+	return s.Store.ListTaskBlockers(ctx, sqlite.ListTaskBlockersParams{
+		TaskID: params.TaskID,
+		Limit:  params.Limit,
+		Offset: params.Offset,
+	})
 }

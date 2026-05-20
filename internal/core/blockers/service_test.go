@@ -72,7 +72,7 @@ func TestService_CreateBlocker(t *testing.T) {
 	require.Equal(t, "Need more context", blocker.Summary)
 	require.Equal(t, "open", blocker.Status)
 
-	blockers, err := svc.ListBlockers(ctx, task.ID)
+	blockers, err := svc.ListBlockers(ctx, ListBlockersParams{TaskID: task.ID})
 	require.NoError(t, err)
 	require.Len(t, blockers, 1)
 	require.Equal(t, blocker.ID, blockers[0].ID)
