@@ -55,6 +55,7 @@ type BrowserCommand struct {
 	NoVNCBindAddr               string
 	NoVNCPrivateBaseURL         string
 	NoVNCTimeoutSeconds         int
+	Target                      string
 	Apply                       bool
 	JSON                        bool
 }
@@ -181,6 +182,17 @@ func ParseBrowser(args []string) (BrowserCommand, error) {
 				return BrowserCommand{}, err
 			}
 			command.Actions = []string{value}
+			index = nextIndex
+		case "--target":
+			value, nextIndex, err := requiredValue(args, index, "--target")
+			if err != nil {
+				return BrowserCommand{}, err
+			}
+			target := strings.ToLower(strings.TrimSpace(value))
+			if target != "local" && target != "remote" {
+				return BrowserCommand{}, fmt.Errorf("--target must be local or remote")
+			}
+			command.Target = target
 			index = nextIndex
 		case "--json":
 			if command.JSON {

@@ -324,6 +324,7 @@ func runBrowser(ctx context.Context, app bootstrap.App, args []string, stdout io
 		EvidenceRequired:   command.EvidenceRequired,
 		BrowserSessionID:   command.SessionID,
 		Actions:            command.Actions,
+		Target:             command.Target,
 	})
 	if err != nil {
 		return err
@@ -411,6 +412,7 @@ func runBrowserTask(ctx context.Context, app bootstrap.App, command commands.Bro
 			BrowserSessionID:   command.SessionID,
 			Actions:            command.Actions,
 			RequestedBy:        "operator",
+			Target:             command.Target,
 		})
 		view := browserRunView{
 			Status:             response.Status,
@@ -444,6 +446,7 @@ func runBrowserTask(ctx context.Context, app bootstrap.App, command commands.Bro
 		EvidenceRequired:   command.EvidenceRequired,
 		BrowserSessionID:   command.SessionID,
 		Actions:            command.Actions,
+		Target:             command.Target,
 	})
 	if err != nil {
 		return err

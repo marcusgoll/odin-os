@@ -28,6 +28,7 @@ type Request struct {
 	EvidenceRequired   bool                     `json:"evidence_required"`
 	SiteProfiles       []SiteProfile            `json:"site_profiles,omitempty"`
 	BrowserSession     *BrowserSessionReference `json:"browser_session,omitempty"`
+	Target             string                   `json:"target,omitempty"`
 }
 
 type SiteProfile struct {
