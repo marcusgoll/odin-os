@@ -24,22 +24,22 @@ func TestFreshRuntimeWithoutCodexDriverIsNotReady(t *testing.T) {
 	}
 }
 
-func TestFreshRuntimeWithCodexDriverCanAnswerAndQueueActWork(t *testing.T) {
+func TestFreshRuntimeWithKimiDriverCanAnswerAndQueueActWork(t *testing.T) {
 	root := t.TempDir()
-	driver := writeFixtureCodexDriver(t)
+	driver := writeFixtureKimiDriver(t)
 
 	ask := runInteractiveOdin(t, root, map[string]string{
-		"ODIN_CODEX_DRIVER": driver,
+		"ODIN_KIMI_DRIVER": driver,
 	}, "what can you do?\n")
-	if !strings.Contains(ask.Stdout, "fixture codex driver") || strings.Contains(ask.Stdout, "codex_headless completed") {
-		t.Fatalf("ask output = %q, want real driver answer instead of stub marker", ask.Stdout)
+	if !strings.Contains(ask.Stdout, "fixture kimi driver") || strings.Contains(ask.Stdout, "fixture OpenRouter response") {
+		t.Fatalf("ask output = %q, want real driver answer instead of fallback stub", ask.Stdout)
 	}
 
 	act := runInteractiveOdin(t, root, map[string]string{
-		"ODIN_CODEX_DRIVER": driver,
+		"ODIN_KIMI_DRIVER": driver,
 	}, "/project odin-core\n/mode act\nprepare a release note\n")
-	if !strings.Contains(act.Stdout, "created task") || strings.Contains(act.Stdout, "codex_headless completed") {
-		t.Fatalf("act output = %q, want durable task creation without stub marker", act.Stdout)
+	if !strings.Contains(act.Stdout, "created task") || strings.Contains(act.Stdout, "fixture OpenRouter response") {
+		t.Fatalf("act output = %q, want durable task creation without fallback stub", act.Stdout)
 	}
 }
 
@@ -93,33 +93,28 @@ func runOdinWithEnv(t *testing.T, root string, extraEnv map[string]string, stdin
 	}
 }
 
-func writeFixtureCodexDriver(t *testing.T) string {
+func writeFixtureKimiDriver(t *testing.T) string {
 	t.Helper()
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, "codex-driver.sh")
+	path := filepath.Join(dir, "kimi-driver.sh")
 	script := `#!/usr/bin/env bash
 set -euo pipefail
 payload="$(cat)"
-if [[ -n "${ODIN_CODEX_DRIVER_TRACE:-}" ]]; then
-	printf '%s\n' "$payload" >"${ODIN_CODEX_DRIVER_TRACE}"
+if [[ -n "${ODIN_KIMI_DRIVER_TRACE:-}" ]]; then
+	printf '%s\n' "$payload" >"${ODIN_KIMI_DRIVER_TRACE}"
 fi
 PAYLOAD="$payload" python3 - <<'PY'
 import json
 import os
 
 request = json.loads(os.environ["PAYLOAD"])
-action = request.get("action")
-if action == "health":
-    print(json.dumps({"status":"healthy","details":"fixture codex driver healthy"}))
-elif action == "run":
-    print(json.dumps({"status":"completed","output":"fixture codex driver"}))
-else:
-    print(json.dumps({"status":"unavailable","details":f"unknown action: {action}"}))
+# Harness protocol: request always contains task; health is checked via Health() method.
+print(json.dumps({"status":"completed","output":"fixture kimi driver"}))
 PY
 `
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatalf("WriteFile(codex driver) error = %v", err)
+		t.Fatalf("WriteFile(kimi driver) error = %v", err)
 	}
 	return path
 }

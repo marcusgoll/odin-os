@@ -79,7 +79,8 @@ func TestOperationalAutonomyFreshRuntimeBecomesHealthy(t *testing.T) {
 func TestCutoverPilotProjectsStayRunnableWithoutLegacyPrimary(t *testing.T) {
 	ctx := context.Background()
 	repoRoot := projectRoot(t)
-	t.Setenv("ODIN_CODEX_DRIVER", filepath.Join(repoRoot, "scripts", "drivers", "codex-headless.sh"))
+	driver := writeFixtureKimiDriver(t)
+	t.Setenv("ODIN_KIMI_DRIVER", driver)
 
 	runtimeRoot := t.TempDir()
 	app, err := bootstrap.Load(ctx, repoRoot, runtimeRoot)
@@ -87,11 +88,6 @@ func TestCutoverPilotProjectsStayRunnableWithoutLegacyPrimary(t *testing.T) {
 		t.Fatalf("bootstrap.Load() error = %v", err)
 	}
 	defer app.Store.Close()
-	for i := range app.ExecutorConfig.Executors {
-		if app.ExecutorConfig.Executors[i].Key == "openrouter_api" {
-			app.ExecutorConfig.Executors[i].Enabled = false
-		}
-	}
 
 	worktreeRoot := t.TempDir()
 	git := &recordingGitAdapter{}
@@ -171,6 +167,7 @@ func TestCutoverPilotProjectsStayRunnableWithoutLegacyPrimary(t *testing.T) {
 		Registry:       app.Registry,
 		Executors:      app.Executors,
 		ExecutorConfig: app.ExecutorConfig,
+		ModelRegistry:  app.ModelRegistry,
 		Transitions:    projects.Service{Store: app.Store},
 		Leases: leases.Manager{
 			Store:        app.Store,
@@ -353,6 +350,7 @@ func TestOperationalAutonomyRequiresApprovalForHighRiskMutation(t *testing.T) {
 		Registry:       app.Registry,
 		Executors:      app.Executors,
 		ExecutorConfig: app.ExecutorConfig,
+		ModelRegistry:  app.ModelRegistry,
 		Transitions:    projects.Service{Store: app.Store},
 		Leases: leases.Manager{
 			Store:        app.Store,

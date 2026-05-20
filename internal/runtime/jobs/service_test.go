@@ -2791,7 +2791,7 @@ func TestPreviewTaskRouteReturnsModelDecisionWithoutCreatingRun(t *testing.T) {
 		ModelRegistry:  mustLoadModelRegistry(t),
 		Executors: map[string]contract.Executor{
 			"kimi_cli_headless": jobTestExecutor{key: "kimi_cli_headless"},
-			"openrouter_api": openrouter_api.New(),
+			"openrouter_api":    openrouter_api.New(),
 		},
 		Transitions: projects.Service{Store: store},
 		Leases: leases.Manager{

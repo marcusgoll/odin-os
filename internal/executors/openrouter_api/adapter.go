@@ -191,7 +191,7 @@ func BuildChatCompletionRequest(spec contract.TaskSpec) (ChatCompletionRequest, 
 		model = strings.TrimSpace(spec.Metadata["model_key"])
 	}
 	if model == "" {
-		return ChatCompletionRequest{}, fmt.Errorf("openrouter model metadata is required")
+		return ChatCompletionRequest{}, fmt.Errorf("openrouter model metadata is required (metadata keys: %v)", spec.Metadata)
 	}
 	prompt := strings.TrimSpace(spec.Prompt)
 	if prompt == "" {

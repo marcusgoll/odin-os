@@ -667,10 +667,10 @@ func testSelector(cfg Config, registry ModelRegistry) Selector {
 		Config:        cfg,
 		ModelRegistry: registry,
 		Executors: map[string]contract.Executor{
-			"codex_headless":       testExecutor("codex_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA}, []string{"project", "global"}),
-			"kimi_cli_headless":    testExecutor("kimi_cli_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
-			"gemini_cli_headless":  testExecutor("gemini_cli_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
-			"openrouter_api":       testExecutor("openrouter_api", contract.ExecutorClassBroker, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
+			"codex_headless":      testExecutor("codex_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA}, []string{"project", "global"}),
+			"kimi_cli_headless":   testExecutor("kimi_cli_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
+			"gemini_cli_headless": testExecutor("gemini_cli_headless", contract.ExecutorClassPlanBackedCLI, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
+			"openrouter_api":      testExecutor("openrouter_api", contract.ExecutorClassBroker, []contract.TaskKind{contract.TaskKindGeneral, contract.TaskKindBuild, contract.TaskKindReview, contract.TaskKindQA, contract.TaskKindResearch}, []string{"project", "global"}),
 		},
 	}
 }

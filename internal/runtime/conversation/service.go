@@ -457,6 +457,12 @@ func (service Service) executorAnswer(ctx context.Context, request Request, prom
 		return warning + " " + service.fallbackAnswer(request), "", warning, nil
 	}
 
+	if strings.TrimSpace(decision.ProviderModelID) != "" {
+		spec.Metadata["provider_model_id"] = strings.TrimSpace(decision.ProviderModelID)
+	}
+	if strings.TrimSpace(decision.ModelKey) != "" {
+		spec.Metadata["model_key"] = strings.TrimSpace(decision.ModelKey)
+	}
 	result, err := service.Executors[decision.ExecutorKey].RunTask(ctx, spec)
 	if err != nil {
 		warning := fmt.Sprintf("Executor-backed ask is unavailable (%v).", err)
