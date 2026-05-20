@@ -1,6 +1,10 @@
 package commands
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestParseCompanionCreate(t *testing.T) {
 	t.Parallel()
@@ -263,4 +267,30 @@ func TestParseCompanionRejectsUnsupportedSubcommand(t *testing.T) {
 	if _, err := ParseCompanion([]string{"delete", "finance"}); err == nil {
 		t.Fatal("ParseCompanion() error = nil, want unsupported subcommand error")
 	}
+}
+
+func TestParseCompanion_Comment(t *testing.T) {
+	cmd, err := ParseCompanion([]string{"comment", "--project", "odin", "--task", "ODN-123", "--text", "Hello @marcus"})
+	require.NoError(t, err)
+	require.Equal(t, "comment", cmd.Name)
+	require.Equal(t, "odin", cmd.ProjectKey)
+	require.Equal(t, "ODN-123", cmd.TaskKey)
+	require.Equal(t, "Hello @marcus", cmd.Text)
+}
+
+func TestParseCompanion_Block(t *testing.T) {
+	cmd, err := ParseCompanion([]string{"block", "--project", "odin", "--task", "ODN-123", "--summary", "Missing env", "--details", "API key not set"})
+	require.NoError(t, err)
+	require.Equal(t, "block", cmd.Name)
+	require.Equal(t, "odin", cmd.ProjectKey)
+	require.Equal(t, "ODN-123", cmd.TaskKey)
+	require.Equal(t, "Missing env", cmd.Summary)
+	require.Equal(t, "API key not set", cmd.Details)
+}
+
+func TestParseCompanion_ResolveBlock(t *testing.T) {
+	cmd, err := ParseCompanion([]string{"resolve-block", "--blocker-id", "42"})
+	require.NoError(t, err)
+	require.Equal(t, "resolve-block", cmd.Name)
+	require.Equal(t, int64(42), cmd.BlockerID)
 }

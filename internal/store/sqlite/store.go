@@ -4399,6 +4399,43 @@ func (store *Store) RecordExecutorHealth(ctx context.Context, params RecordExecu
 	return health, err
 }
 
+func (store *Store) LatestExecutorHealth(ctx context.Context, executor string) (ExecutorHealth, error) {
+	var health ExecutorHealth
+	var checkedAtStr string
+	row := store.db.QueryRowContext(ctx, `
+		SELECT id, executor, status, checked_at, latency_ms, details_json
+		FROM executor_health
+		WHERE executor = ?
+		ORDER BY checked_at DESC
+		LIMIT 1
+	`, executor)
+	err := row.Scan(
+		&health.ID,
+		&health.Executor,
+		&health.Status,
+		&checkedAtStr,
+		&health.LatencyMS,
+		&health.DetailsJSON,
+	)
+	if err == sql.ErrNoRows {
+		return ExecutorHealth{}, nil
+	}
+	if err != nil {
+		return ExecutorHealth{}, err
+	}
+	if checkedAtStr != "" {
+		checkedAt, err := time.Parse(time.RFC3339Nano, checkedAtStr)
+		if err != nil {
+			checkedAt, err = time.Parse("2006-01-02T15:04:05.000000000Z", checkedAtStr)
+		}
+		if err != nil {
+			return ExecutorHealth{}, fmt.Errorf("parse checked_at %q: %w", checkedAtStr, err)
+		}
+		health.CheckedAt = checkedAt
+	}
+	return health, nil
+}
+
 func (store *Store) RecordSkillLifecycleEvent(ctx context.Context, params RecordSkillLifecycleEventParams) error {
 	now := store.now()
 	scope := strings.TrimSpace(params.Scope)
@@ -7185,6 +7222,9 @@ func (store *Store) GetCompanionByKey(ctx context.Context, workspaceID int64, ke
 			tool_policy_json,
 			memory_policy_json,
 			planning_policy_json,
+			display_name,
+			icon,
+			color,
 			created_at,
 			updated_at
 		FROM companions
@@ -7207,6 +7247,9 @@ func (store *Store) GetCompanionByID(ctx context.Context, companionID int64) (Co
 			tool_policy_json,
 			memory_policy_json,
 			planning_policy_json,
+			display_name,
+			icon,
+			color,
 			created_at,
 			updated_at
 		FROM companions
@@ -7264,6 +7307,9 @@ func (store *Store) ListCompanionsByWorkspace(ctx context.Context, params ListCo
 			tool_policy_json,
 			memory_policy_json,
 			planning_policy_json,
+			display_name,
+			icon,
+			color,
 			created_at,
 			updated_at
 		FROM companions
@@ -9206,6 +9252,9 @@ func (store *Store) getCompanionTx(ctx context.Context, tx *sql.Tx, workspaceID 
 			tool_policy_json,
 			memory_policy_json,
 			planning_policy_json,
+			display_name,
+			icon,
+			color,
 			created_at,
 			updated_at
 		FROM companions
@@ -10423,6 +10472,7 @@ func scanCompanion(row interface{ Scan(...any) error }) (Companion, error) {
 	var companion Companion
 	var createdAt string
 	var updatedAt string
+	var displayName, icon, color sql.NullString
 	if err := row.Scan(
 		&companion.ID,
 		&companion.WorkspaceID,
@@ -10435,11 +10485,17 @@ func scanCompanion(row interface{ Scan(...any) error }) (Companion, error) {
 		&companion.ToolPolicyJSON,
 		&companion.MemoryPolicyJSON,
 		&companion.PlanningPolicyJSON,
+		&displayName,
+		&icon,
+		&color,
 		&createdAt,
 		&updatedAt,
 	); err != nil {
 		return Companion{}, err
 	}
+	companion.DisplayName = displayName.String
+	companion.Icon = icon.String
+	companion.Color = color.String
 
 	var err error
 	companion.CreatedAt, err = parseTime(createdAt)
@@ -11949,6 +12005,173 @@ func (store *Store) ListTaskMessages(ctx context.Context, params ListTaskMessage
 		messages = append(messages, msg)
 	}
 	return messages, rows.Err()
+}
+
+func (store *Store) UpdateCompanionDisplay(ctx context.Context, params UpdateCompanionDisplayParams) (Companion, error) {
+	now := store.now()
+	result, err := store.db.ExecContext(ctx,
+		`UPDATE companions SET display_name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?`,
+		params.DisplayName, params.Icon, params.Color, formatTime(now), params.CompanionID)
+	if err != nil {
+		return Companion{}, err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return Companion{}, fmt.Errorf("companion not found")
+	}
+	return store.GetCompanionByID(ctx, params.CompanionID)
+}
+
+func (store *Store) CreateTaskComment(ctx context.Context, params CreateTaskCommentParams) (TaskComment, error) {
+	now := store.now()
+	result, err := store.db.ExecContext(ctx,
+		`INSERT INTO task_comments (task_id, author_companion_id, body, created_at) VALUES (?, ?, ?, ?)`,
+		params.TaskID, nullInt64(params.AuthorCompanionID), params.Body, formatTime(now))
+	if err != nil {
+		return TaskComment{}, err
+	}
+	id, _ := result.LastInsertId()
+	return TaskComment{ID: id, TaskID: params.TaskID, AuthorCompanionID: params.AuthorCompanionID, Body: params.Body, CreatedAt: now}, nil
+}
+
+func (store *Store) ListTaskComments(ctx context.Context, params ListTaskCommentsParams) ([]TaskComment, error) {
+	rows, err := store.db.QueryContext(ctx,
+		`SELECT id, task_id, author_companion_id, body, created_at FROM task_comments WHERE task_id = ? ORDER BY created_at ASC, id ASC`,
+		params.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var comments []TaskComment
+	for rows.Next() {
+		var comment TaskComment
+		var authorCompanionID sql.NullInt64
+		var createdAt string
+		if err := rows.Scan(&comment.ID, &comment.TaskID, &authorCompanionID, &comment.Body, &createdAt); err != nil {
+			return nil, err
+		}
+		if authorCompanionID.Valid {
+			comment.AuthorCompanionID = &authorCompanionID.Int64
+		}
+		comment.CreatedAt, _ = parseTime(createdAt)
+		comments = append(comments, comment)
+	}
+	return comments, rows.Err()
+}
+
+func (store *Store) CreateTaskCommentMention(ctx context.Context, params CreateTaskCommentMentionParams) (TaskCommentMention, error) {
+	_, err := store.db.ExecContext(ctx,
+		`INSERT INTO task_comment_mentions (comment_id, mentioned_companion_id) VALUES (?, ?)`,
+		params.CommentID, params.MentionedCompanionID)
+	if err != nil {
+		return TaskCommentMention{}, err
+	}
+	return TaskCommentMention{CommentID: params.CommentID, MentionedCompanionID: params.MentionedCompanionID}, nil
+}
+
+func (store *Store) ListTaskCommentMentions(ctx context.Context, params ListTaskCommentMentionsParams) ([]TaskCommentMention, error) {
+	rows, err := store.db.QueryContext(ctx,
+		`SELECT comment_id, mentioned_companion_id FROM task_comment_mentions WHERE comment_id = ?`,
+		params.CommentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var mentions []TaskCommentMention
+	for rows.Next() {
+		var mention TaskCommentMention
+		if err := rows.Scan(&mention.CommentID, &mention.MentionedCompanionID); err != nil {
+			return nil, err
+		}
+		mentions = append(mentions, mention)
+	}
+	return mentions, rows.Err()
+}
+
+func (store *Store) CreateTaskBlocker(ctx context.Context, params CreateTaskBlockerParams) (TaskBlocker, error) {
+	now := store.now()
+	result, err := store.db.ExecContext(ctx,
+		`INSERT INTO task_blockers (task_id, author_companion_id, summary, details, status, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		params.TaskID, nullInt64(params.AuthorCompanionID), params.Summary, params.Details, "open", formatTime(now))
+	if err != nil {
+		return TaskBlocker{}, err
+	}
+	id, _ := result.LastInsertId()
+	return TaskBlocker{ID: id, TaskID: params.TaskID, AuthorCompanionID: params.AuthorCompanionID, Summary: params.Summary, Details: params.Details, Status: "open", CreatedAt: now}, nil
+}
+
+func (store *Store) ResolveTaskBlocker(ctx context.Context, params ResolveTaskBlockerParams) (TaskBlocker, error) {
+	now := store.now()
+	_, err := store.db.ExecContext(ctx,
+		`UPDATE task_blockers SET status = 'resolved', resolved_at = ?, resolved_by_companion_id = ? WHERE id = ?`,
+		formatTime(now), nullInt64(params.ResolvedByCompanionID), params.BlockerID)
+	if err != nil {
+		return TaskBlocker{}, err
+	}
+	row := store.db.QueryRowContext(ctx,
+		`SELECT id, task_id, author_companion_id, summary, details, status, created_at, resolved_at, resolved_by_companion_id FROM task_blockers WHERE id = ?`,
+		params.BlockerID)
+	var b TaskBlocker
+	var authorID, resolvedByID sql.NullInt64
+	var resolvedAt sql.NullString
+	var createdAt string
+	if err := row.Scan(&b.ID, &b.TaskID, &authorID, &b.Summary, &b.Details, &b.Status, &createdAt, &resolvedAt, &resolvedByID); err != nil {
+		return TaskBlocker{}, err
+	}
+	if authorID.Valid {
+		b.AuthorCompanionID = &authorID.Int64
+	}
+	if resolvedByID.Valid {
+		b.ResolvedByCompanionID = &resolvedByID.Int64
+	}
+	b.CreatedAt, _ = parseTime(createdAt)
+	if resolvedAt.Valid {
+		t, _ := parseTime(resolvedAt.String)
+		b.ResolvedAt = &t
+	}
+	return b, nil
+}
+
+func (store *Store) ListTaskBlockers(ctx context.Context, params ListTaskBlockersParams) ([]TaskBlocker, error) {
+	query := `SELECT id, task_id, author_companion_id, summary, details, status, created_at, resolved_at, resolved_by_companion_id FROM task_blockers`
+	var args []any
+	if params.TaskID > 0 {
+		query += ` WHERE task_id = ?`
+		args = append(args, params.TaskID)
+	}
+	query += ` ORDER BY created_at ASC, id ASC`
+
+	rows, err := store.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var blockers []TaskBlocker
+	for rows.Next() {
+		var blocker TaskBlocker
+		var authorCompanionID, resolvedByCompanionID sql.NullInt64
+		var createdAt string
+		var resolvedAt sql.NullString
+		if err := rows.Scan(&blocker.ID, &blocker.TaskID, &authorCompanionID, &blocker.Summary, &blocker.Details, &blocker.Status, &createdAt, &resolvedAt, &resolvedByCompanionID); err != nil {
+			return nil, err
+		}
+		if authorCompanionID.Valid {
+			blocker.AuthorCompanionID = &authorCompanionID.Int64
+		}
+		if resolvedByCompanionID.Valid {
+			blocker.ResolvedByCompanionID = &resolvedByCompanionID.Int64
+		}
+		blocker.CreatedAt, _ = parseTime(createdAt)
+		if resolvedAt.Valid && resolvedAt.String != "" {
+			if t, err := parseTime(resolvedAt.String); err == nil {
+				blocker.ResolvedAt = &t
+			}
+		}
+		blockers = append(blockers, blocker)
+	}
+	return blockers, rows.Err()
 }
 
 func (store *Store) CreateTeamTask(ctx context.Context, params CreateTeamTaskParams) (TeamTask, error) {

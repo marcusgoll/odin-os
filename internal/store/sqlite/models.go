@@ -100,6 +100,9 @@ type Companion struct {
 	ToolPolicyJSON      string
 	MemoryPolicyJSON    string
 	PlanningPolicyJSON  string
+	DisplayName         string
+	Icon                string
+	Color               string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 }
@@ -217,6 +220,13 @@ type UpsertCompanionParams struct {
 
 type ListCompanionsParams struct {
 	WorkspaceID int64
+}
+
+type UpdateCompanionDisplayParams struct {
+	CompanionID int64
+	DisplayName string
+	Icon        string
+	Color       string
 }
 
 type ManagedProjectRegistrationParams struct {
@@ -1826,6 +1836,66 @@ type ListTaskMessagesParams struct {
 	TaskID    int64
 	FromRunID *int64
 	ToRunID   *int64
+}
+
+type TaskComment struct {
+	ID                int64
+	TaskID            int64
+	AuthorCompanionID *int64
+	Body              string
+	CreatedAt         time.Time
+}
+
+type CreateTaskCommentParams struct {
+	TaskID            int64
+	AuthorCompanionID *int64
+	Body              string
+}
+
+type ListTaskCommentsParams struct {
+	TaskID int64
+}
+
+type TaskCommentMention struct {
+	CommentID            int64
+	MentionedCompanionID int64
+}
+
+type CreateTaskCommentMentionParams struct {
+	CommentID            int64
+	MentionedCompanionID int64
+}
+
+type ListTaskCommentMentionsParams struct {
+	CommentID int64
+}
+
+type TaskBlocker struct {
+	ID                    int64
+	TaskID                int64
+	AuthorCompanionID     *int64
+	Summary               string
+	Details               string
+	Status                string
+	CreatedAt             time.Time
+	ResolvedAt            *time.Time
+	ResolvedByCompanionID *int64
+}
+
+type CreateTaskBlockerParams struct {
+	TaskID            int64
+	AuthorCompanionID *int64
+	Summary           string
+	Details           string
+}
+
+type ResolveTaskBlockerParams struct {
+	BlockerID             int64
+	ResolvedByCompanionID *int64
+}
+
+type ListTaskBlockersParams struct {
+	TaskID int64
 }
 
 type TeamTask struct {

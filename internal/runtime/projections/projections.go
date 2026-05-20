@@ -284,6 +284,9 @@ type CompanionAssignmentView struct {
 	WorkspaceKey         string `json:"workspace_key"`
 	CompanionKey         string `json:"companion_key"`
 	Title                string `json:"title"`
+	DisplayName          string `json:"display_name"`
+	Icon                 string `json:"icon"`
+	Color                string `json:"color"`
 	Kind                 string `json:"kind"`
 	Status               string `json:"status"`
 	OwnedInitiativeCount int    `json:"owned_initiative_count"`
@@ -1945,6 +1948,9 @@ func ListCompanionAssignmentViews(ctx context.Context, queryer Queryer, workspac
 			w.key,
 			c.key,
 			c.title,
+			COALESCE(c.display_name, c.title),
+			COALESCE(c.icon, '🤖'),
+			COALESCE(c.color, 'white'),
 			c.kind,
 			c.status,
 			(SELECT COUNT(*) FROM initiatives i WHERE i.owner_companion_id = c.id AND i.status = 'active') AS owned_initiative_count,
@@ -1992,6 +1998,9 @@ func ListCompanionAssignmentViews(ctx context.Context, queryer Queryer, workspac
 			&view.WorkspaceKey,
 			&view.CompanionKey,
 			&view.Title,
+			&view.DisplayName,
+			&view.Icon,
+			&view.Color,
 			&view.Kind,
 			&view.Status,
 			&view.OwnedInitiativeCount,
@@ -2473,4 +2482,48 @@ func CountBlockedItemViews(ctx context.Context, queryer Queryer) (int, error) {
 		}
 	}
 	return count, rows.Err()
+}
+
+type TaskCommentCountView struct {
+	TaskID int64 `json:"task_id"`
+	Count  int   `json:"count"`
+}
+
+func ListTaskCommentCounts(ctx context.Context, queryer Queryer) ([]TaskCommentCountView, error) {
+	rows, err := queryer.QueryContext(ctx, `SELECT task_id, COUNT(*) FROM task_comments GROUP BY task_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var views []TaskCommentCountView
+	for rows.Next() {
+		var v TaskCommentCountView
+		if err := rows.Scan(&v.TaskID, &v.Count); err != nil {
+			return nil, err
+		}
+		views = append(views, v)
+	}
+	return views, rows.Err()
+}
+
+type TaskBlockerCountView struct {
+	TaskID int64 `json:"task_id"`
+	Count  int   `json:"count"`
+}
+
+func ListTaskBlockerCounts(ctx context.Context, queryer Queryer) ([]TaskBlockerCountView, error) {
+	rows, err := queryer.QueryContext(ctx, `SELECT task_id, COUNT(*) FROM task_blockers WHERE status = 'open' GROUP BY task_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var views []TaskBlockerCountView
+	for rows.Next() {
+		var v TaskBlockerCountView
+		if err := rows.Scan(&v.TaskID, &v.Count); err != nil {
+			return nil, err
+		}
+		views = append(views, v)
+	}
+	return views, rows.Err()
 }
