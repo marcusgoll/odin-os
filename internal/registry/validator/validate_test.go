@@ -3,6 +3,7 @@ package validator_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"odin-os/internal/registry"
@@ -901,6 +902,42 @@ func assertDiagnosticMessage(t *testing.T, diagnostics []registry.Diagnostic, wa
 	}
 
 	t.Fatalf("diagnostics missing message %q: %+v", want, diagnostics)
+}
+
+func TestValidateSkillIndexLineTooLong(t *testing.T) {
+	doc := registry.ParsedDocument{
+		Source: registry.SourceFile{
+			Path:         "registry/skills/test.md",
+			RelativePath: "skills/test.md",
+			ExpectedKind: registry.KindSkill,
+		},
+		Frontmatter: registry.Frontmatter{
+			Kind:        registry.KindSkill,
+			Key:         "test-skill",
+			Title:       "Test",
+			Summary:     "Test summary.",
+			IndexLine:   strings.Repeat("x", 121),
+			Version:     "1.0.0",
+			Enabled:     boolPtr(true),
+			Strictness:  "normal",
+			HandlerType: "command",
+			HandlerRef:  "scripts/test.sh",
+		},
+	}
+	diagnostics := validator.ValidateDocuments([]registry.ParsedDocument{doc})
+	if len(diagnostics) == 0 {
+		t.Fatalf("expected diagnostic for index_line > 120 chars, got none")
+	}
+	found := false
+	for _, d := range diagnostics {
+		if d.Code == "index_line_too_long" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected index_line_too_long diagnostic, got: %v", diagnostics)
+	}
 }
 
 func boolPtr(value bool) *bool {

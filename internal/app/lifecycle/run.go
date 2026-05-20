@@ -40,6 +40,7 @@ import (
 	"odin-os/internal/core/followups"
 	"odin-os/internal/core/initiatives"
 	"odin-os/internal/core/projects"
+	"odin-os/internal/core/router"
 	"odin-os/internal/core/skillbinding"
 	coreworkspace "odin-os/internal/core/workspace"
 	"odin-os/internal/core/workspaces"
@@ -355,7 +356,7 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "snapshot":
 		return commands.RunSnapshot(ctx, app.Store, args[1:], stdout)
 	case "intake":
-		return runIntake(ctx, app, stdin, args[1:], stdout)
+		return runIntake(ctx, app, cfg, stdin, args[1:], stdout)
 	case "agenda":
 		now, err := runtimeNow()
 		if err != nil {
@@ -391,7 +392,9 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "scheduler":
 		return runScheduler(ctx, app, args[1:], stdout)
 	case "skills":
-		return runSkills(ctx, app, args[1:], stdout)
+		return runSkills(ctx, app, cfg, args[1:], stdout)
+	case "do":
+		return runDo(ctx, app, cfg, args[1:], stdout)
 	case "design":
 		return runDesign(ctx, app, args[1:], stdout)
 	case "doctor":
@@ -1618,7 +1621,7 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 	return nil
 }
 
-func runIntake(ctx context.Context, app bootstrap.App, stdin io.Reader, args []string, stdout io.Writer) error {
+func runIntake(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdin io.Reader, args []string, stdout io.Writer) error {
 	jsonOutput, remaining, err := consumeJSONFlag(args)
 	if err != nil {
 		return err
@@ -1637,7 +1640,7 @@ func runIntake(ctx context.Context, app bootstrap.App, stdin io.Reader, args []s
 		return runRawIntake(ctx, app, stdin, command, jsonOutput || command.JSON, stdout)
 	}
 	if command.Name == "process" {
-		return runProcessIntake(ctx, app, command, jsonOutput || command.JSON, stdout)
+		return runProcessIntake(ctx, app, cfg, command, jsonOutput || command.JSON, stdout)
 	}
 	if command.Name == "review" {
 		return runReviewIntake(ctx, app, command, jsonOutput || command.JSON, stdout)
@@ -2018,12 +2021,80 @@ func runRawIntakeShow(ctx context.Context, app bootstrap.App, command commands.I
 	return err
 }
 
-func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.IntakeCommand, jsonOutput bool, stdout io.Writer) error {
+func newRouterService(cfg appconfig.RouterSettings, app bootstrap.App) *router.Service {
+	if !cfg.Enabled {
+		return nil
+	}
+	svc := &router.Service{
+		SkillsLister: func(ctx context.Context) ([]router.SkillSummary, error) {
+			snapshot := app.RegistrySnapshot
+			var skills []router.SkillSummary
+			for _, item := range snapshot.ByKind[registry.KindSkill] {
+				enabled := true
+				enabled = item.Enabled
+				skills = append(skills, router.SkillSummary{
+					Key:        item.Key,
+					IndexLine:  item.IndexLine,
+					Summary:    item.Summary,
+					Tags:       item.Tags,
+					AppliesTo:  item.AppliesTo,
+					Strictness: item.Strictness,
+					Enabled:    enabled,
+				})
+			}
+			return skills, nil
+		},
+		Config: router.Config{
+			HighConfidenceThreshold:   cfg.HighConfidenceThreshold,
+			MediumConfidenceThreshold: cfg.MediumConfidenceThreshold,
+			ModelKey:                  cfg.ModelKey,
+			MaxRetries:                cfg.MaxRetries,
+		},
+	}
+	for _, m := range app.ModelRegistry.Models {
+		if m.Key == cfg.ModelKey {
+			svc.Config.ProviderModelID = m.ProviderModelID
+			if m.LiveProviderModelID != "" {
+				svc.Config.ProviderModelID = m.LiveProviderModelID
+			}
+			break
+		}
+	}
+	resolver := &executorResolver{
+		models:    app.ModelRegistry.Models,
+		executors: app.Executors,
+	}
+	svc.LLMProvider = router.NewLLMProvider(svc.Config, resolver)
+	return svc
+}
+
+type executorResolver struct {
+	models    []executorrouter.ModelConfig
+	executors map[string]contract.Executor
+}
+
+func (r *executorResolver) Resolve(modelKey string) (contract.Executor, bool) {
+	var adapter string
+	for _, m := range r.models {
+		if m.Key == modelKey {
+			adapter = m.Adapter
+			break
+		}
+	}
+	if adapter == "" {
+		return nil, false
+	}
+	exec, ok := r.executors[adapter]
+	return exec, ok
+}
+
+func runProcessIntake(ctx context.Context, app bootstrap.App, cfg appconfig.Config, command commands.IntakeCommand, jsonOutput bool, stdout io.Writer) error {
 	item, err := findRawIntakeItem(ctx, app.Store, command.ShowRef)
 	if err != nil {
 		return err
 	}
-	outcome, err := buildIntakeProcessOutcome(ctx, app.Store, item)
+	routerSvc := newRouterService(cfg.Router, app)
+	outcome, err := buildIntakeProcessOutcome(ctx, app.Store, item, routerSvc)
 	if err != nil {
 		return err
 	}
@@ -2049,6 +2120,7 @@ func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.I
 		}
 	}
 	outcome.events = intakeProcessingEvents(item.ID, outcome.status, outcome.notes, outcome.canonicalIntakeItemID)
+	outcome.events = append(outcome.events, routerEventsFromOutcome(item.ID, outcome)...)
 	notesJSON, err := json.Marshal(outcome.notes)
 	if err != nil {
 		return err
@@ -2084,6 +2156,28 @@ func runProcessIntake(ctx context.Context, app bootstrap.App, command commands.I
 		return commands.WriteJSON(stdout, processView)
 	}
 	_, err = fmt.Fprintf(stdout, "raw_intake=%s status=%s classification=%s dedupe=%s routed_outcome=%s\n", view.Key, view.Status, processView.Classification, processView.DedupeResult, processView.RoutedOutcome)
+	return err
+}
+
+func runDo(ctx context.Context, app bootstrap.App, cfg appconfig.Config, args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: odin do <task>")
+	}
+	task := strings.Join(args, " ")
+	routerSvc := newRouterService(cfg.Router, app)
+	if routerSvc == nil {
+		_, err := fmt.Fprintln(stdout, "Skill router is not enabled")
+		return err
+	}
+	result, err := routerSvc.Match(ctx, router.MatchRequest{Task: task})
+	if err != nil {
+		return fmt.Errorf("router match failed: %w", err)
+	}
+	if result.Confidence == 0 {
+		_, err := fmt.Fprintf(stdout, "No matching skill found. Reasoning: %s\n", result.Reasoning)
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "Matched skill: %s (confidence: %.2f)\n  Reasoning: %s\n", result.SkillKey, result.Confidence, result.Reasoning)
 	return err
 }
 
@@ -2422,7 +2516,10 @@ func runIntakeReviewDecision(ctx context.Context, app bootstrap.App, command com
 			summary = "Duplicate raw intake acknowledged; no duplicate work item created"
 			break
 		}
-		if item.Status != "review_required" || !isAcceptableIntakeDraftArtifact(notes.DraftArtifact) {
+		if item.Status != "review_required" && item.Status != "skill_match_pending_review" && item.Status != "routed_to_skill" {
+			return fmt.Errorf("intake %s cannot be accepted into work from status %s", rawIntakeKey(item.ID), item.Status)
+		}
+		if item.Status == "review_required" && !isAcceptableIntakeDraftArtifact(notes.DraftArtifact) {
 			return fmt.Errorf("intake %s cannot be accepted into work from status %s", rawIntakeKey(item.ID), item.Status)
 		}
 		if isDraftGoalArtifact(notes.DraftArtifact) {
@@ -2725,7 +2822,7 @@ func intakeNotesFromItem(item sqlite.IntakeItem) (intakeProcessingNotes, error) 
 
 func isReviewableIntakeStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "review_required", "needs_clarification", "duplicate_linked_or_suppressed", "approval_required":
+	case "review_required", "needs_clarification", "duplicate_linked_or_suppressed", "approval_required", "skill_match_pending_review":
 		return true
 	default:
 		return false
@@ -2743,7 +2840,36 @@ type intakeProcessOutcome struct {
 	events                []sqlite.IntakeItemProcessingEvent
 }
 
-func buildIntakeProcessOutcome(ctx context.Context, store *sqlite.Store, item sqlite.IntakeItem) (intakeProcessOutcome, error) {
+func routerEventsFromOutcome(itemID int64, outcome intakeProcessOutcome) []sqlite.IntakeItemProcessingEvent {
+	var events []sqlite.IntakeItemProcessingEvent
+	switch outcome.status {
+	case "routed_to_skill":
+		events = append(events, sqlite.IntakeItemProcessingEvent{
+			Type:    runtimeevents.EventSkillRouterMatched,
+			Stage:   "skill_router",
+			Result:  "high_confidence_match",
+			Payload: intakeProcessingAuditPayload(itemID, outcome.status, "skill_router", "high_confidence_match", outcome.notes, outcome.canonicalIntakeItemID),
+		})
+	case "skill_match_pending_review":
+		events = append(events, sqlite.IntakeItemProcessingEvent{
+			Type:    runtimeevents.EventSkillRouterReviewRequired,
+			Stage:   "skill_router",
+			Result:  "medium_confidence_match",
+			Payload: intakeProcessingAuditPayload(itemID, outcome.status, "skill_router", "medium_confidence_match", outcome.notes, outcome.canonicalIntakeItemID),
+		})
+	}
+	if outcome.notes.Routing.Outcome == "" || outcome.notes.Routing.Outcome == "draft_task" {
+		events = append(events, sqlite.IntakeItemProcessingEvent{
+			Type:    runtimeevents.EventSkillRouterFallback,
+			Stage:   "skill_router",
+			Result:  "no_match_or_low_confidence",
+			Payload: intakeProcessingAuditPayload(itemID, outcome.status, "skill_router", "no_match_or_low_confidence", outcome.notes, outcome.canonicalIntakeItemID),
+		})
+	}
+	return events
+}
+
+func buildIntakeProcessOutcome(ctx context.Context, store *sqlite.Store, item sqlite.IntakeItem, routerSvc *router.Service) (intakeProcessOutcome, error) {
 	notes := intakeProcessingNotes{ProcessingStarted: true}
 	notes.Classification = classifyIntakeItem(item)
 
@@ -2821,6 +2947,91 @@ func buildIntakeProcessOutcome(ctx context.Context, store *sqlite.Store, item sq
 			notes:   notes,
 		}
 		return outcome, nil
+	}
+
+	// Skill router integration
+	if routerSvc != nil && notes.Classification.Result == "actionable_request" {
+		matchResult, err := routerSvc.Match(ctx, router.MatchRequest{
+			Task: item.Subject + " " + item.Summary,
+			Context: map[string]any{
+				"actor": rawIntakeRequestedBy(item),
+				"scope": item.Scope,
+			},
+		})
+		if err == nil && matchResult.Confidence > 0 {
+			if matchResult.Confidence >= routerSvc.Config.HighConfidenceThreshold {
+				inputJSON, _ := json.Marshal(matchResult.StructuredInput)
+				binding := skillbinding.Binding{
+					SkillKey:              matchResult.SkillKey,
+					InputJSON:             inputJSON,
+					SourceType:            "intake",
+					SourceID:              strconv.FormatInt(item.ID, 10),
+					SourceKey:             rawIntakeKey(item.ID),
+					Scope:                 item.Scope,
+					ProjectKey:            item.ScopeKey,
+					ExecutionIntent:       "read_only",
+					ExecutionIntentSource: "skill_router:high_confidence",
+					ReviewState:           "review_required",
+				}
+				binding, _ = skillbinding.Normalize(binding)
+				notes.Routing = intakeRoutingResult{
+					Outcome:               "routed_to_skill",
+					ProjectKey:            item.ScopeKey,
+					ExecutionIntent:       binding.ExecutionIntent,
+					ExecutionIntentSource: binding.ExecutionIntentSource,
+					SkillInvocation:       &binding,
+				}
+				notes.DraftArtifact = &intakeDraftArtifact{
+					Kind:                  "skill_invocation",
+					Title:                 item.Subject,
+					ReviewState:           "routed_to_skill",
+					ExecutionIntent:       notes.Routing.ExecutionIntent,
+					ExecutionIntentSource: notes.Routing.ExecutionIntentSource,
+				}
+				outcome := intakeProcessOutcome{
+					status:  "routed_to_skill",
+					summary: "Skill router matched " + matchResult.SkillKey + " with high confidence",
+					notes:   notes,
+				}
+				return outcome, nil
+			}
+			if matchResult.Confidence >= routerSvc.Config.MediumConfidenceThreshold {
+				inputJSON, _ := json.Marshal(matchResult.StructuredInput)
+				binding := skillbinding.Binding{
+					SkillKey:              matchResult.SkillKey,
+					InputJSON:             inputJSON,
+					SourceType:            "intake",
+					SourceID:              strconv.FormatInt(item.ID, 10),
+					SourceKey:             rawIntakeKey(item.ID),
+					Scope:                 item.Scope,
+					ProjectKey:            item.ScopeKey,
+					ExecutionIntent:       "read_only",
+					ExecutionIntentSource: "skill_router:medium_confidence",
+					ReviewState:           "skill_match_pending_review",
+				}
+				binding, _ = skillbinding.Normalize(binding)
+				notes.Routing = intakeRoutingResult{
+					Outcome:               "skill_match_pending_review",
+					ProjectKey:            item.ScopeKey,
+					ExecutionIntent:       binding.ExecutionIntent,
+					ExecutionIntentSource: binding.ExecutionIntentSource,
+					SkillInvocation:       &binding,
+				}
+				notes.DraftArtifact = &intakeDraftArtifact{
+					Kind:                  "skill_match_review",
+					Title:                 item.Subject,
+					ReviewState:           "skill_match_pending_review",
+					ExecutionIntent:       notes.Routing.ExecutionIntent,
+					ExecutionIntentSource: notes.Routing.ExecutionIntentSource,
+				}
+				outcome := intakeProcessOutcome{
+					status:  "skill_match_pending_review",
+					summary: "Skill router matched " + matchResult.SkillKey + " with medium confidence; review required",
+					notes:   notes,
+				}
+				return outcome, nil
+			}
+		}
 	}
 
 	route := deriveIntakeRoute(item, notes.Classification)
@@ -3309,6 +3520,17 @@ func rawIntakeSourceFactsJSON(command commands.IntakeCommand, payloadJSON string
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+func rawIntakeRequestedBy(item sqlite.IntakeItem) string {
+	var facts map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(item.SourceFactsJSON), &facts); err != nil {
+		return ""
+	}
+	if by := rawStringFact(facts, "requested_by"); by != "" {
+		return by
+	}
+	return item.SourceFamily
 }
 
 func rawIntakeView(item sqlite.IntakeItem, includePayload bool) (rawIntakeItemView, error) {

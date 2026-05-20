@@ -117,6 +117,7 @@ type Frontmatter struct {
 	Key                string            `yaml:"key"`
 	Title              string            `yaml:"title"`
 	Summary            string            `yaml:"summary"`
+	IndexLine          string            `yaml:"index_line"`
 	Status             string            `yaml:"status"`
 	Enabled            *bool             `yaml:"enabled"`
 	Tags               []string          `yaml:"tags"`
@@ -230,6 +231,7 @@ type Item struct {
 	Team               TeamProfile
 	Strictness         string
 	AppliesTo          []string
+	IndexLine          string
 	LegacyInputSchema  map[string]any
 	LegacyOutputSchema map[string]any
 	HandlerType        string

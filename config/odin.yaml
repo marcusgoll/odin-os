@@ -11,3 +11,9 @@ service:
     secret_env: ODIN_EMAIL_ACTION_SECRET
     sendmail_path: /usr/bin/msmtp
     from: odin-os@localhost
+router:
+  enabled: false
+  model_key: gpt-5.4
+  high_confidence_threshold: 0.85
+  medium_confidence_threshold: 0.60
+  max_retries: 1

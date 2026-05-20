@@ -8,6 +8,7 @@ import (
 
 	"odin-os/internal/registry"
 	"odin-os/internal/skills/permissionspec"
+	"unicode/utf8"
 )
 
 const (
@@ -296,6 +297,14 @@ func validateSkillRuntimeContract(path string, diagnostics *[]registry.Diagnosti
 			path,
 			"invalid_timeout",
 			fmt.Sprintf("skill timeout_seconds must be between 1 and %d", maxSkillTimeoutSeconds),
+		))
+	}
+
+	if frontmatter.IndexLine != "" && utf8.RuneCountInString(frontmatter.IndexLine) > 120 {
+		*diagnostics = append(*diagnostics, registry.ErrorDiagnostic(
+			path,
+			"index_line_too_long",
+			"skill index_line must be 120 characters or fewer",
 		))
 	}
 }

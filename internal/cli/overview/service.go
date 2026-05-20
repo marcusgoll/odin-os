@@ -1117,6 +1117,10 @@ func (service Service) Build(ctx context.Context, resolved scope.Resolution) (Vi
 			view.IntakeInbox.ArchivedCount++
 		case "approval_denied":
 			view.IntakeInbox.ApprovalDeniedCount++
+		case "routed_to_skill":
+			view.IntakeInbox.AcceptedCount++
+		case "skill_match_pending_review":
+			view.IntakeInbox.ReviewRequiredCount++
 		}
 		view.IntakeInbox.RawItems = append(view.IntakeInbox.RawItems, runtimeoverview.RawIntakeSummaryFromItem(item))
 	}

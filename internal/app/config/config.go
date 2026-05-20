@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -14,10 +15,19 @@ type File struct {
 	Version int             `yaml:"version"`
 	Runtime RuntimeFile     `yaml:"runtime"`
 	Service ServiceSettings `yaml:"service"`
+	Router  RouterSettings  `yaml:"router"`
 }
 
 type RuntimeFile struct {
 	Root string `yaml:"root"`
+}
+
+type RouterSettings struct {
+	Enabled                   bool    `yaml:"enabled"`
+	ModelKey                  string  `yaml:"model_key"`
+	HighConfidenceThreshold   float64 `yaml:"high_confidence_threshold"`
+	MediumConfidenceThreshold float64 `yaml:"medium_confidence_threshold"`
+	MaxRetries                int     `yaml:"max_retries"`
 }
 
 type ServiceSettings struct {
@@ -46,6 +56,7 @@ type Config struct {
 	Version           int
 	RuntimeRoot       string
 	Service           ServiceSettings
+	Router            RouterSettings
 	MediaConfigPath   string
 	Media             *coremedia.Config
 	AdminToken        string
@@ -61,9 +72,28 @@ func Load(path string, repoRoot string, env map[string]string) (Config, error) {
 	cfg := Config{
 		Version: raw.Version,
 		Service: raw.Service,
+		Router:  raw.Router,
 	}
 	if cfg.Version == 0 {
 		cfg.Version = 1
+	}
+	if cfg.Router.HighConfidenceThreshold == 0 {
+		cfg.Router.HighConfidenceThreshold = 0.85
+	}
+	if cfg.Router.MediumConfidenceThreshold == 0 {
+		cfg.Router.MediumConfidenceThreshold = 0.60
+	}
+	if cfg.Router.MaxRetries == 0 {
+		cfg.Router.MaxRetries = 1
+	}
+	if cfg.Router.HighConfidenceThreshold < 0 || cfg.Router.HighConfidenceThreshold > 1 {
+		return Config{}, fmt.Errorf("router.high_confidence_threshold must be between 0 and 1")
+	}
+	if cfg.Router.MediumConfidenceThreshold < 0 || cfg.Router.MediumConfidenceThreshold > 1 {
+		return Config{}, fmt.Errorf("router.medium_confidence_threshold must be between 0 and 1")
+	}
+	if cfg.Router.HighConfidenceThreshold < cfg.Router.MediumConfidenceThreshold {
+		return Config{}, fmt.Errorf("router.high_confidence_threshold must be >= router.medium_confidence_threshold")
 	}
 	if cfg.Service.HTTPAddr == "" {
 		cfg.Service.HTTPAddr = "127.0.0.1:9443"
