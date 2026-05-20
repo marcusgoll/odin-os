@@ -62,13 +62,13 @@
   - Current responsibility: Skills CLI commands (list, invoke, artifacts)
   - Planned change: Add `index` subcommand to dump compact index
 
-- **Modify:** `internal/cli/commands/commands.go`
-  - Current responsibility: CLI command dispatch
-  - Planned change: Add `do` command parser and dispatch
+- **Modify:** `internal/app/lifecycle/skills.go`
+  - Current responsibility: Skills CLI subcommand dispatch
+  - Planned change: Add `case "index":` to the skills subcommand switch
 
-- **Modify:** `cmd/odin/main.go`
-  - Current responsibility: Main CLI entry point
-  - Planned change: Wire `do` command into main dispatch
+- **Modify:** `internal/app/lifecycle/run.go`
+  - Current responsibility: Main CLI entry point and command dispatch
+  - Planned change: Add `case "do":` to the top-level command switch
 
 - **Modify:** `config/odin.yaml`
   - Current responsibility: Runtime configuration
@@ -826,11 +826,11 @@ FAIL: undefined or no test behavior
 
 - [ ] **Step 3: Implement the minimal change**
 
-Modify `internal/app/lifecycle/run.go` — in `deriveIntakeRoute` or the intake processing loop, add:
+Modify `internal/app/lifecycle/run.go` — in the intake processing loop after classification, add:
 
 ```go
-// After classification, if router is enabled and classification suggests skill candidate
-if routerEnabled && classification.Category == "skill_candidate" {
+// After classification, if router is enabled and item is actionable
+if routerEnabled && classification.Result == "actionable_request" {
     matchResult, err := routerService.Match(ctx, router.MatchRequest{
         Task: item.Subject + " " + item.Summary,
         Context: map[string]any{
@@ -904,8 +904,8 @@ cd /home/marcusgoll/odin-os && git commit -m "feat: wire skill router into intak
 
 **Files:**
 - Modify: `internal/cli/commands/skills.go`
-- Modify: `internal/cli/commands/commands.go`
-- Modify: `cmd/odin/main.go`
+- Modify: `internal/app/lifecycle/run.go`
+- Modify: `internal/app/lifecycle/skills.go`
 - Test: `internal/cli/commands/skills_test.go` (if exists) or new test
 
 **Acceptance Criteria:**
@@ -947,7 +947,7 @@ FAIL: undefined: ParseDo
 
 - [ ] **Step 3: Implement the minimal change**
 
-Modify `internal/cli/commands/commands.go` — add `DoCommand` struct and `ParseDo`:
+Modify `internal/app/lifecycle/run.go` — add `runDo` function call in the top-level switch.
 
 ```go
 type DoCommand struct {
@@ -999,7 +999,8 @@ func ParseSkillsIndex(args []string) SkillsIndexCommand {
 }
 ```
 
-Modify `cmd/odin/main.go` — wire commands into dispatch.
+Modify `internal/app/lifecycle/run.go` — add `case "do":` to the top-level command switch.
+Modify `internal/app/lifecycle/skills.go` — add `case "index":` to the skills subcommand switch.
 
 - [ ] **Step 4: Run the narrow test and confirm pass**
 
@@ -1033,7 +1034,7 @@ binary builds
 - [ ] **Step 6: Commit**
 
 ```bash
-cd /home/marcusgoll/odin-os && git add internal/cli/commands/ cmd/odin/main.go
+cd /home/marcusgoll/odin-os && git add internal/app/lifecycle/run.go internal/app/lifecycle/skills.go internal/cli/commands/
 cd /home/marcusgoll/odin-os && git commit -m "feat: add odin do and odin skills index CLI commands"
 ```
 
