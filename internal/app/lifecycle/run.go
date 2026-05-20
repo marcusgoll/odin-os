@@ -60,6 +60,7 @@ import (
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
 	mediasvc "odin-os/internal/runtime/media"
+	"odin-os/internal/runtime/emailactions"
 	runtimenotifications "odin-os/internal/runtime/notifications"
 	runtimeoverview "odin-os/internal/runtime/overview"
 	"odin-os/internal/runtime/projections"
@@ -174,6 +175,7 @@ type healthLoopDeps struct {
 	RuntimeState       runtimestate.Service
 	Health             healthsvc.Service
 	Notifications      notificationRouter
+	EmailActions       *emailactions.Service
 	Executors          map[string]contract.Executor
 	ExecutorConfig     executorrouter.Config
 	RegistryHealthy    bool
@@ -6764,11 +6766,20 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 	healthService := newHealthService(app, healthConfig, cfg)
 	healthService.ImmediateNotReady = &immediateNotReady
 	metricsService := newMetricsService(app, healthConfig)
+	emailActionsSvc := &emailactions.Service{
+		Store:        app.Store,
+		Recipient:    cfg.Service.EmailActions.Recipient,
+		BaseURL:      cfg.Service.EmailActions.BaseURL,
+		From:         cfg.Service.EmailActions.From,
+		SendmailPath: cfg.Service.EmailActions.SendmailPath,
+		Secret:       cfg.EmailActionSecret,
+	}
 	healthDeps := healthLoopDeps{
 		Store:              app.Store,
 		RuntimeState:       stateService,
 		Health:             healthService,
 		Notifications:      runtimenotifications.Service{Store: app.Store},
+		EmailActions:       emailActionsSvc,
 		Executors:          app.Executors,
 		ExecutorConfig:     app.ExecutorConfig,
 		RegistryHealthy:    len(app.RegistryDiagnostics) == 0,
@@ -7230,6 +7241,11 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 	if deps.Notifications != nil {
 		if _, err := deps.Notifications.RoutePendingEvents(ctx); err != nil {
 			logBackgroundError(logger, "notifications", err)
+		}
+	}
+	if deps.EmailActions != nil {
+		if _, err := deps.EmailActions.DispatchPending(ctx, time.Now()); err != nil {
+			logBackgroundError(logger, "email_actions", err)
 		}
 	}
 
