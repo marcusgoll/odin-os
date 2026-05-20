@@ -99,7 +99,7 @@ routes:
       scopes: [global, odin-core, project, new-project]
       risk_classes: [low]
     preferred: [openrouter_api]
-    fallback: [gemini_cli_headless, openai_api]
+    fallback: [kimi_cli_headless, gemini_cli_headless, openai_api]
     model_ref_overrides:
       openrouter_api: openrouter-cheap-general
   - name: default
