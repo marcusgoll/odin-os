@@ -60,6 +60,7 @@ import (
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
 	mediasvc "odin-os/internal/runtime/media"
+	"odin-os/internal/runtime/emailactions"
 	runtimenotifications "odin-os/internal/runtime/notifications"
 	runtimeoverview "odin-os/internal/runtime/overview"
 	"odin-os/internal/runtime/projections"
@@ -174,6 +175,7 @@ type healthLoopDeps struct {
 	RuntimeState       runtimestate.Service
 	Health             healthsvc.Service
 	Notifications      notificationRouter
+	EmailActions       *emailactions.Service
 	Executors          map[string]contract.Executor
 	ExecutorConfig     executorrouter.Config
 	RegistryHealthy    bool
@@ -351,6 +353,8 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 		return runLeases(ctx, app, args[1:], stdout)
 	case "approvals":
 		return runApprovals(ctx, app, args[1:], stdout)
+	case "email-actions":
+		return runEmailActions(ctx, app, args[1:], stdout)
 	case "review":
 		return runReview(ctx, app, args[1:], stdout)
 	case "snapshot":
@@ -1202,6 +1206,68 @@ func runJobs(ctx context.Context, app bootstrap.App, args []string, stdout io.Wr
 		}
 	}
 	return nil
+}
+
+func runEmailActions(ctx context.Context, app bootstrap.App, args []string, stdout io.Writer) error {
+	jsonOutput, remaining, err := consumeJSONFlag(args)
+	if err != nil {
+		return err
+	}
+	if len(remaining) == 0 || remaining[0] == "help" || remaining[0] == "--help" {
+		_, err := fmt.Fprintln(stdout, "usage: odin email-actions preview [--json]|send [--json]")
+		return err
+	}
+
+	svc := emailactions.Service{
+		Store:        app.Store,
+		Recipient:    os.Getenv("ODIN_EMAIL_ACTION_RECIPIENT"),
+		BaseURL:      os.Getenv("ODIN_EMAIL_ACTION_BASE_URL"),
+		From:         os.Getenv("ODIN_EMAIL_ACTION_FROM"),
+		SendmailPath: os.Getenv("ODIN_EMAIL_ACTION_SENDMAIL_PATH"),
+		Secret:       os.Getenv("ODIN_EMAIL_ACTION_SECRET"),
+	}
+
+	switch remaining[0] {
+	case "preview":
+		preview, err := svc.PreviewPending(ctx, time.Now())
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return commands.WriteJSON(stdout, preview)
+		}
+		if len(preview.Items) == 0 {
+			_, err := fmt.Fprintln(stdout, "no pending email action items")
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "to=%s subject=%q items=%d\n", preview.To, preview.Subject, len(preview.Items))
+		if err != nil {
+			return err
+		}
+		for _, item := range preview.Items {
+			_, err := fmt.Fprintf(stdout, "  %s %s status=%s reason=%s actions=%v\n", item.QueueID, item.Title, item.Status, item.Reason, len(item.Links))
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	case "send":
+		result, err := svc.DispatchPending(ctx, time.Now())
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return commands.WriteJSON(stdout, result)
+		}
+		if result.Sent {
+			_, err := fmt.Fprintf(stdout, "sent=true items=%d\n", result.ItemCount)
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, "sent=false (no items or sendmail not configured)")
+		return err
+	default:
+		return fmt.Errorf("usage: odin email-actions preview [--json]|send [--json]")
+	}
 }
 
 func runDoctor(ctx context.Context, app bootstrap.App, cfg appconfig.Config, args []string, stdout io.Writer) error {
@@ -6764,11 +6830,20 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 	healthService := newHealthService(app, healthConfig, cfg)
 	healthService.ImmediateNotReady = &immediateNotReady
 	metricsService := newMetricsService(app, healthConfig)
+	emailActionsSvc := &emailactions.Service{
+		Store:        app.Store,
+		Recipient:    cfg.Service.EmailActions.Recipient,
+		BaseURL:      cfg.Service.EmailActions.BaseURL,
+		From:         cfg.Service.EmailActions.From,
+		SendmailPath: cfg.Service.EmailActions.SendmailPath,
+		Secret:       cfg.EmailActionSecret,
+	}
 	healthDeps := healthLoopDeps{
 		Store:              app.Store,
 		RuntimeState:       stateService,
 		Health:             healthService,
 		Notifications:      runtimenotifications.Service{Store: app.Store},
+		EmailActions:       emailActionsSvc,
 		Executors:          app.Executors,
 		ExecutorConfig:     app.ExecutorConfig,
 		RegistryHealthy:    len(app.RegistryDiagnostics) == 0,
@@ -7230,6 +7305,11 @@ func runHealthCycle(ctx context.Context, deps healthLoopDeps, logger *logs.Logge
 	if deps.Notifications != nil {
 		if _, err := deps.Notifications.RoutePendingEvents(ctx); err != nil {
 			logBackgroundError(logger, "notifications", err)
+		}
+	}
+	if deps.EmailActions != nil {
+		if _, err := deps.EmailActions.DispatchPending(ctx, time.Now()); err != nil {
+			logBackgroundError(logger, "email_actions", err)
 		}
 	}
 

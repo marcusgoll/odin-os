@@ -3156,6 +3156,100 @@ func TestExecuteNextQueuedTreatsHighRiskReadOnlyTaskAsApprovalRequired(t *testin
 	}
 }
 
+func TestSmokeTestTasksBypassSystemProjectApproval(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openJobStore(t)
+	defer store.Close()
+
+	registry := writeRegistry(t)
+	service := Service{
+		Store:          store,
+		Registry:       registry,
+		Executors:      testJobExecutors(),
+		ExecutorConfig: mustLoadExecutorConfig(t),
+		Transitions:    projects.Service{Store: store},
+		Leases: leases.Manager{
+			Store:        store,
+			Git:          &jobTestGit{},
+			WorktreeRoot: t.TempDir(),
+		},
+		Now: time.Now,
+	}
+
+	odinCore, ok := registry.Lookup("odin-core")
+	if !ok {
+		t.Fatal("registry.Lookup(odin-core) = false")
+	}
+	project, err := store.CreateProject(ctx, sqlite.CreateProjectParams{
+		Key:           odinCore.Key,
+		Name:          odinCore.Name,
+		Scope:         "odin-core",
+		GitRoot:       odinCore.GitRoot,
+		DefaultBranch: odinCore.DefaultBranch,
+		GitHubRepo:    odinCore.GitHub.Repo,
+		ManifestPath:  odinCore.SourcePath,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject(odin-core) error = %v", err)
+	}
+	if _, err := service.Transitions.SetTransitionState(ctx, projects.TransitionStateInput{
+		ProjectID:   project.ID,
+		Actor:       projects.TransitionControllerOdinOS,
+		TargetState: projects.TransitionStateCutover,
+		ChangedBy:   "test",
+	}); err != nil {
+		t.Fatalf("SetTransitionState(cutover) error = %v", err)
+	}
+
+	// Smoke test task should bypass system project approval.
+	smokeTask, err := store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "smoke-test-001",
+		Title:       "Final verification smoke test",
+		Status:      "queued",
+		Scope:       "odin-core",
+		RequestedBy: "operator",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask(smoke) error = %v", err)
+	}
+	if err := service.ExecuteNextQueued(ctx); err != nil {
+		t.Fatalf("ExecuteNextQueued(smoke) error = %v", err)
+	}
+	smokeAfter, err := store.GetTask(ctx, smokeTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask(smoke) error = %v", err)
+	}
+	if smokeAfter.Status == "blocked" && smokeAfter.BlockedReason == "approval_required" {
+		t.Fatalf("smoke test task blocked for approval; want bypass")
+	}
+
+	// Non-smoke mutation task should still require approval.
+	mutationTask, err := store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "mutate-001",
+		Title:       "Update system config",
+		Status:      "queued",
+		Scope:       "odin-core",
+		RequestedBy: "operator",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask(mutation) error = %v", err)
+	}
+	if err := service.ExecuteNextQueued(ctx); err != nil {
+		t.Fatalf("ExecuteNextQueued(mutation) error = %v", err)
+	}
+	mutationAfter, err := store.GetTask(ctx, mutationTask.ID)
+	if err != nil {
+		t.Fatalf("GetTask(mutation) error = %v", err)
+	}
+	if mutationAfter.Status != "blocked" || mutationAfter.BlockedReason != "approval_required" {
+		t.Fatalf("non-smoke task = %+v, want blocked approval_required", mutationAfter)
+	}
+}
+
 func TestClassifyTaskExecutionIntentCoversHighRiskRealWorldMutationCategories(t *testing.T) {
 	t.Parallel()
 
