@@ -2,6 +2,7 @@ package huginnbrowser
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -25,7 +26,7 @@ func (d *ExtensionDriver) Run(ctx context.Context, req Request) (Response, error
 		return Response{}, err
 	}
 
-	conn, ok := d.pool.Get(d.connID)
+	pc, ok := d.pool.Get(d.connID)
 	if !ok {
 		return Response{}, fmt.Errorf("local_browser_offline: extension is not connected")
 	}
@@ -34,22 +35,32 @@ func (d *ExtensionDriver) Run(ctx context.Context, req Request) (Response, error
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 		deadline = dl
 	}
-	if err := conn.SetWriteDeadline(deadline); err != nil {
+	if err := pc.Conn.SetWriteDeadline(deadline); err != nil {
 		return Response{}, fmt.Errorf("extension_set_write_deadline_failed: %w", err)
 	}
-	if err := conn.SetReadDeadline(deadline); err != nil {
-		return Response{}, fmt.Errorf("extension_set_read_deadline_failed: %w", err)
+
+	// Drain any stale buffered response before sending a new request.
+	select {
+	case <-pc.respCh:
+	default:
 	}
 
-	if err := conn.WriteJSON(req); err != nil {
+	if err := pc.Conn.WriteJSON(req); err != nil {
 		return Response{}, fmt.Errorf("extension_send_failed: %w", err)
 	}
 
-	var resp Response
-	if err := conn.ReadJSON(&resp); err != nil {
-		return Response{}, fmt.Errorf("extension_receive_failed: %w", err)
+	// Wait for the read-loop to deliver a response.
+	select {
+	case data := <-pc.respCh:
+		var resp Response
+		if err := json.Unmarshal(data, &resp); err != nil {
+			return Response{}, fmt.Errorf("extension_response_unmarshal_failed: %w", err)
+		}
+		resp.AdapterKind = "extension"
+		return resp, nil
+	case <-ctx.Done():
+		return Response{}, fmt.Errorf("extension_receive_failed: %w", ctx.Err())
+	case <-time.After(time.Until(deadline)):
+		return Response{}, fmt.Errorf("extension_receive_failed: read deadline exceeded")
 	}
-
-	resp.AdapterKind = "extension"
-	return resp, nil
 }

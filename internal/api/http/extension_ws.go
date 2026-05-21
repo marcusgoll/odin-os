@@ -3,7 +3,6 @@ package httpapi
 import (
 	"crypto/subtle"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -49,17 +48,10 @@ func (h *extensionWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.pool.Register(connID, conn)
 	defer h.pool.Unregister(connID)
 
-	for {
-		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		var msg map[string]interface{}
-		if err := conn.ReadJSON(&msg); err != nil {
-			break
-		}
-		if action, ok := msg["action"].(string); ok && action == "ping" {
-			msg["action"] = "pong"
-		}
-		if err := conn.WriteJSON(msg); err != nil {
-			break
-		}
+	// Block until the connection is closed. The PooledConn read-loop goroutine
+	// handles application-level pings and buffers responses for the driver.
+	pc, ok := h.pool.Get(connID)
+	if ok {
+		<-pc.WaitClosed()
 	}
 }

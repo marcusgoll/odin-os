@@ -123,7 +123,13 @@ async function executeLegacyAction(req) {
         case 'getDom':
             return {status: 'success', dom: document.documentElement.outerHTML};
         case 'screenshot':
-            return {status: 'error', error: 'use_background_for_screenshot'};
+            // Delegate to background script for chrome.tabs.captureVisibleTab
+            try {
+                const dataUrl = await chrome.runtime.sendMessage({action: 'capture_screenshot'});
+                return {status: 'success', screenshot: dataUrl};
+            } catch (err) {
+                return {status: 'error', error: err.message};
+            }
         default:
             return {status: 'error', error: 'unknown_action'};
     }

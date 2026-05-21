@@ -925,10 +925,14 @@ func handleBrowserTask(deps Dependencies) http.HandlerFunc {
 		}
 
 		var payload struct {
-			Type   string `json:"type"`
-			Target string `json:"target"`
-			Intent string `json:"intent"`
-			URL    string `json:"url"`
+			Type             string `json:"type"`
+			Target           string `json:"target"`
+			Intent           string `json:"intent"`
+			URL              string `json:"url"`
+			Selector         string `json:"selector"`
+			Text             string `json:"text"`
+			Query            string `json:"query"`
+			FullPage         bool   `json:"fullPage"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 1<<20)).Decode(&payload); err != nil {
 			writeAPIError(writer, http.StatusBadRequest, "browser_task_invalid_payload", err.Error())
@@ -968,14 +972,35 @@ func handleBrowserTask(deps Dependencies) http.HandlerFunc {
 			}
 		}
 
+		objective := fmt.Sprintf("Browser task: %s", payload.Intent)
+		if payload.Intent == "browser_screenshot" {
+			objective = "Take a screenshot"
+		}
+		if payload.Intent == "browser_click" {
+			objective = fmt.Sprintf("Click element: %s", payload.Selector)
+		}
+		if payload.Intent == "browser_type" {
+			objective = fmt.Sprintf("Type into element: %s", payload.Selector)
+		}
+		if payload.Intent == "browser_extract" {
+			objective = fmt.Sprintf("Extract data: %s", payload.Query)
+		}
+		if payload.Intent == "browser_get_dom" {
+			objective = "Get page DOM"
+		}
+
 		req := huginnbrowser.Request{
-			Objective:          fmt.Sprintf("Browser task: %s", payload.Intent),
+			Objective:          objective,
 			StartURLs:          startURLs,
 			AllowedDomains:     allowedDomains,
 			MaxPages:           1,
 			MaxDurationSeconds: 30,
 			EvidenceRequired:   true,
 			Target:             target,
+		}
+		// Pass screenshot hint for the extension to detect
+		if payload.Intent == "browser_screenshot" {
+			req.Mode = "screenshot"
 		}
 
 		ctx, cancel := context.WithTimeout(request.Context(), 35*time.Second)

@@ -99,6 +99,12 @@ async function handleRequest(req) {
         return buildResponse('failed', 'no_active_tab', 'No active tab available');
     }
 
+    // Screenshots must be captured by the background script (chrome.tabs.captureVisibleTab)
+    const objective = (req.objective || '').toLowerCase();
+    if (objective.includes('screenshot') || req.screenshot === true) {
+        return captureScreenshot(tab, req);
+    }
+
     // Ensure content script is injected
     try {
         await chrome.scripting.executeScript({
@@ -114,6 +120,36 @@ async function handleRequest(req) {
         return result;
     } catch (err) {
         return buildResponse('failed', 'content_script_error', err.message);
+    }
+}
+
+async function captureScreenshot(tab, req) {
+    try {
+        const format = req.screenshot_format || 'png';
+        const quality = format === 'jpeg' ? (req.screenshot_quality || 80) : undefined;
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+            format: format,
+            quality: quality
+        });
+        return {
+            status: 'completed',
+            adapter_kind: 'extension',
+            visited_urls: [tab.url],
+            page_results: [{
+                url: tab.url,
+                status: 'visited',
+                mode: 'browser',
+                title: tab.title || '',
+                summary: 'Screenshot captured'
+            }],
+            extracted_text_summary: `Screenshot of ${tab.url}`,
+            screenshots: [dataUrl],
+            action_log: ['extension_screenshot_captured'],
+            error_code: '',
+            error_message: ''
+        };
+    } catch (err) {
+        return buildResponse('failed', 'screenshot_failed', err.message);
     }
 }
 
@@ -135,6 +171,26 @@ async function getActiveTab() {
     const tabs = await chrome.tabs.query({active: true, currentWindow: true});
     return tabs[0];
 }
+
+// Handle screenshot requests from content script
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request.action === 'capture_screenshot') {
+        (async () => {
+            try {
+                const tab = sender.tab || await getActiveTab();
+                if (!tab) {
+                    sendResponse({status: 'error', error: 'no_active_tab'});
+                    return;
+                }
+                const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {format: 'png'});
+                sendResponse({status: 'success', screenshot: dataUrl});
+            } catch (err) {
+                sendResponse({status: 'error', error: err.message});
+            }
+        })();
+        return true; // async
+    }
+});
 
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);

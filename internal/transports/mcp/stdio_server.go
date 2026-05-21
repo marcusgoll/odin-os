@@ -195,6 +195,7 @@ func formatBrowserResponse(result map[string]interface{}) string {
 	adapterKind, _ := result["adapter_kind"].(string)
 	summary, _ := result["extracted_text_summary"].(string)
 	visited, _ := result["visited_urls"].([]interface{})
+	screenshots, _ := result["screenshots"].([]interface{})
 	var urls []string
 	for _, u := range visited {
 		if s, ok := u.(string); ok {
@@ -206,6 +207,9 @@ func formatBrowserResponse(result map[string]interface{}) string {
 	fmt.Fprintf(&b, "Browser task %s via %s", status, adapterKind)
 	if len(urls) > 0 {
 		fmt.Fprintf(&b, "\nVisited: %s", strings.Join(urls, ", "))
+	}
+	if len(screenshots) > 0 {
+		fmt.Fprintf(&b, "\nScreenshot captured (%d image(s))", len(screenshots))
 	}
 	if summary != "" {
 		fmt.Fprintf(&b, "\n%s", summary)

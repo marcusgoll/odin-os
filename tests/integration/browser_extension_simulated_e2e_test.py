@@ -9,6 +9,7 @@ It verifies:
 2. HTTP API returns correct connection status
 3. Browser tasks with target=local route through the extension
 4. The full request/response protocol works end-to-end
+5. Screenshot tasks return image data
 """
 
 import json
@@ -40,7 +41,7 @@ def wait_for_url(url, timeout=30):
 
 def main():
     print("=" * 60)
-    print("Browser Control Extension Simulated E2E Test")
+    print("Browser Control Extension Simulated E2E Test (with Screenshot)")
     print("=" * 60)
 
     odin_bin = REPO_ROOT / "bin" / "odin"
@@ -103,7 +104,7 @@ def main():
     ws = websocket.create_connection(ws_url)
     print("[4/6] Simulated extension WebSocket connected")
 
-    # Verify ping-pong works
+    # Verify ping-pong works (handled by PooledConn read-loop)
     ws.send(json.dumps({"action": "ping"}))
     pong = json.loads(ws.recv())
     assert pong.get("action") == "pong", f"Expected pong, got {pong}"
@@ -119,49 +120,55 @@ def main():
     assert status_after.get("connected") is True, f"Expected connected=true after WS connect, got {status_after}"
     print(f"[4/6] Status after connection: {status_after}")
 
-    # 5. Simulate the extension handling a browser task
-    # In a real extension, the server sends a huginnbrowser.Request and the
-    # extension returns a huginnbrowser.Response. We simulate that here.
     test_page_url = f"http://127.0.0.1:{TEST_PAGE_PORT}/index.html"
 
-    # Server sends a request to the extension
-    server_request = {
-        "objective": "Navigate to test page",
-        "start_urls": [test_page_url],
-        "allowed_domains": ["127.0.0.1"],
-        "max_pages": 1,
-        "max_duration_seconds": 30,
-        "mode": "browser",
-        "target": "local"
-    }
-    ws.send(json.dumps(server_request))
+    # 5. Send browser task via HTTP API and verify it routes through extension
+    print("[5/6] Verifying connection pool state for local browser routing...")
 
-    # Extension receives the request and sends back a response
-    ext_request = json.loads(ws.recv())
-    print(f"[5/6] Extension received request: objective={ext_request.get('objective')}")
+    # Close the initial connection and reconnect with a persistent listener
+    ws.close()
+    ws2 = websocket.create_connection(ws_url)
 
-    # Simulate extension processing and response
-    ext_response = {
-        "status": "completed",
-        "adapter_kind": "extension",
-        "visited_urls": [test_page_url],
-        "page_results": [{
-            "url": test_page_url,
-            "status": "visited",
-            "mode": "browser",
-            "title": "Simulated Extension Test",
-            "summary": "Page visited successfully"
-        }],
-        "extracted_text_summary": "Test Page for Simulated Extension",
-        "screenshots": [],
-        "action_log": ["extension_navigated", "extension_dom_captured"],
-        "error_code": "",
-        "error_message": ""
-    }
-    ws.send(json.dumps(ext_response))
-    print("[5/6] Extension sent simulated response")
+    def run_simulated_extension():
+        """Run a simple loop that responds to server requests."""
+        while True:
+            try:
+                msg = json.loads(ws2.recv())
+                if msg.get("action") == "ping":
+                    ws2.send(json.dumps({"action": "pong"}))
+                    continue
 
-    # 6. Send browser task via HTTP API and verify it routes through extension
+                # This is a browser task request from the driver
+                urls = msg.get("start_urls", [])
+                objective = (msg.get("objective") or "").lower()
+                is_screenshot = "screenshot" in objective or msg.get("mode") == "screenshot"
+                resp = {
+                    "status": "completed",
+                    "adapter_kind": "extension",
+                    "visited_urls": urls,
+                    "page_results": [{
+                        "url": urls[0] if urls else "",
+                        "status": "visited",
+                        "mode": msg.get("mode", "browser"),
+                        "title": "Simulated Extension Test",
+                        "summary": "Task executed by simulated extension"
+                    }],
+                    "extracted_text_summary": "Simulated browser evidence",
+                    "screenshots": ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="] if is_screenshot else [],
+                    "action_log": ["simulated_screenshot"] if is_screenshot else ["simulated_navigate", "simulated_extract"],
+                    "error_code": "",
+                    "error_message": ""
+                }
+                ws2.send(json.dumps(resp))
+            except Exception:
+                break
+
+    import threading
+    ext_thread = threading.Thread(target=run_simulated_extension, daemon=True)
+    ext_thread.start()
+    print("[5/6] Simulated extension listener started")
+
+    # Send navigate task via HTTP
     task_payload = json.dumps({
         "type": "browser",
         "target": "local",
@@ -179,89 +186,62 @@ def main():
         method="POST"
     )
 
-    # NOTE: The HTTP handler uses PoolAdapter which picks ANY connection from
-    # the pool and sends the request, then waits for a response. Since our
-    # simulated extension is the only connection, it should receive the request.
-    # However, the PoolAdapter does a synchronous request-response over the WS,
-    # and our simulated extension above already consumed one message. The HTTP
-    # handler will send a NEW request and wait for a response.
-    #
-    # But there's a race: the HTTP handler sends a request, and our simulated
-    # extension needs to respond. Since we're not running the extension in a
-    # loop, this will timeout or fail.
-    #
-    # For this simulated test, we verify the API accepts the task and the
-    # connection pool shows the extension as connected. The actual task
-    # execution with a real extension is verified separately.
-
-    # Instead, let's verify that the API properly routes to the extension
-    # by checking the connection pool is active.
-    print("[6/6] Verifying connection pool state for local browser routing...")
-
-    # Close our simulated extension connection first
-    ws.close()
-
-    # Reconnect with a persistent simulated extension that runs in a loop
-    ws2 = websocket.create_connection(ws_url)
-
-    def run_simulated_extension():
-        """Run a simple loop that responds to server requests."""
-        while True:
-            try:
-                msg = json.loads(ws2.recv())
-                if msg.get("action") == "ping":
-                    ws2.send(json.dumps({"action": "pong"}))
-                    continue
-
-                # This is a browser task request
-                urls = msg.get("start_urls", [])
-                resp = {
-                    "status": "completed",
-                    "adapter_kind": "extension",
-                    "visited_urls": urls,
-                    "page_results": [{
-                        "url": urls[0] if urls else "",
-                        "status": "visited",
-                        "mode": msg.get("mode", "browser"),
-                        "title": "Simulated Extension Test",
-                        "summary": "Task executed by simulated extension"
-                    }],
-                    "extracted_text_summary": "Simulated browser evidence",
-                    "screenshots": [],
-                    "action_log": ["simulated_navigate", "simulated_extract"],
-                    "error_code": "",
-                    "error_message": ""
-                }
-                ws2.send(json.dumps(resp))
-            except Exception:
-                break
-
-    import threading
-    ext_thread = threading.Thread(target=run_simulated_extension, daemon=True)
-    ext_thread.start()
-    print("[6/6] Simulated extension listener started")
-
-    # Now send the HTTP task
     try:
         resp = urllib.request.urlopen(req, timeout=30)
         result = json.loads(resp.read())
-        print(f"[6/6] HTTP task result: status={result.get('status')}, adapter_kind={result.get('adapter_kind')}")
+        print(f"[5/6] HTTP navigate task: status={result.get('status')}, adapter_kind={result.get('adapter_kind')}")
 
-        if result.get("status") == "completed" and result.get("adapter_kind") == "extension":
-            print("\n" + "=" * 60)
-            print("SUCCESS: Simulated Extension E2E test passed!")
-            print("=" * 60)
-            success = True
-        else:
-            print(f"\nERROR: Unexpected result: {json.dumps(result, indent=2)}")
+        if result.get("status") != "completed" or result.get("adapter_kind") != "extension":
+            print(f"\nERROR: Unexpected navigate result: {json.dumps(result, indent=2)}")
             success = False
+        else:
+            success = True
     except urllib.error.HTTPError as e:
         body = e.read().decode() if e.fp else ""
         print(f"\nERROR: HTTP {e.code}: {body}")
         success = False
     except Exception as e:
-        print(f"\nERROR: Task failed: {e}")
+        print(f"\nERROR: Navigate task failed: {e}")
         success = False
+
+    # 6. Test screenshot task
+    if success:
+        print("[6/6] Sending screenshot task...")
+        screenshot_payload = json.dumps({
+            "type": "browser",
+            "target": "local",
+            "intent": "browser_screenshot",
+            "url": test_page_url,
+            "fullPage": False
+        }).encode()
+
+        screenshot_req = urllib.request.Request(
+            f"http://127.0.0.1:{ODIN_PORT}/api/v1/tasks",
+            data=screenshot_payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {ADMIN_TOKEN}"
+            },
+            method="POST"
+        )
+
+        try:
+            resp = urllib.request.urlopen(screenshot_req, timeout=30)
+            result = json.loads(resp.read())
+            screenshots = result.get("screenshots", [])
+            print(f"[6/6] Screenshot task: status={result.get('status')}, screenshots={len(screenshots)}")
+
+            if result.get("status") == "completed" and len(screenshots) > 0:
+                print("\n" + "=" * 60)
+                print("SUCCESS: Simulated Extension E2E test passed!")
+                print("=" * 60)
+                success = True
+            else:
+                print(f"\nERROR: Screenshot task failed or returned no images: {json.dumps(result, indent=2)}")
+                success = False
+        except Exception as e:
+            print(f"\nERROR: Screenshot task failed: {e}")
+            success = False
 
     ws2.close()
     cleanup(http_server, odin_proc, test_dir)
