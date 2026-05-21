@@ -1,9 +1,13 @@
-const API_BASE = 'https://odin-os.tailnet:8080'; // configurable
+const DEFAULT_API_BASE = 'http://127.0.0.1:9444';
+const DEFAULT_WS_URL = 'ws://127.0.0.1:9444/ws/extension';
 const POLL_INTERVAL = 3000;
 
 let currentTab = null;
+let config = { apiBase: DEFAULT_API_BASE, apiKey: '', wsUrl: DEFAULT_WS_URL };
 
 async function init() {
+    await loadConfig();
+    populateSettings();
     updateConnectionStatus('disconnected');
     await refreshLocalContext();
     await pollRemoteStatus();
@@ -19,6 +23,34 @@ async function init() {
         const url = prompt('Task URL:');
         if (url) createTask(url, 'remote');
     });
+    document.getElementById('btn-save-settings').addEventListener('click', saveSettings);
+}
+
+async function loadConfig() {
+    const stored = await chrome.storage.local.get(['apiBase', 'apiKey', 'wsUrl']);
+    if (stored.apiBase) config.apiBase = stored.apiBase;
+    if (stored.apiKey) config.apiKey = stored.apiKey;
+    if (stored.wsUrl) config.wsUrl = stored.wsUrl;
+}
+
+function populateSettings() {
+    document.getElementById('setting-api-base').value = config.apiBase;
+    document.getElementById('setting-api-key').value = config.apiKey;
+    document.getElementById('setting-ws-url').value = config.wsUrl;
+}
+
+async function saveSettings() {
+    config.apiBase = document.getElementById('setting-api-base').value.trim() || DEFAULT_API_BASE;
+    config.apiKey = document.getElementById('setting-api-key').value.trim();
+    config.wsUrl = document.getElementById('setting-ws-url').value.trim() || DEFAULT_WS_URL;
+    await chrome.storage.local.set({
+        apiBase: config.apiBase,
+        apiKey: config.apiKey,
+        wsUrl: config.wsUrl
+    });
+    showTaskStatus('Saved', 'Settings updated. Extension will reconnect.');
+    // Trigger background reconnect
+    chrome.runtime.sendMessage({type: 'reconnect'});
 }
 
 async function refreshLocalContext() {
@@ -62,14 +94,25 @@ async function onLocalAction(e) {
 }
 
 async function createTask(url, target, intent) {
+    if (!config.apiKey) {
+        showTaskStatus('Error', 'API key not configured. Set it in Settings.');
+        return;
+    }
     try {
-        const resp = await fetch(`${API_BASE}/api/v1/tasks`, {
+        const resp = await fetch(`${config.apiBase}/api/v1/tasks`, {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${config.apiKey}`
+            },
             body: JSON.stringify({type: 'browser', target, intent, url})
         });
-        if (!resp.ok) throw new Error(await resp.text());
-        showTaskStatus('Queued', `${intent} on ${target}`);
+        if (!resp.ok) {
+            const text = await resp.text();
+            throw new Error(text);
+        }
+        const data = await resp.json();
+        showTaskStatus('Done', `${intent} on ${target}: ${data.status || 'ok'}`);
     } catch (err) {
         showTaskStatus('Error', err.message);
     }
@@ -82,13 +125,16 @@ function showTaskStatus(status, detail) {
 }
 
 async function pollRemoteStatus() {
+    if (!config.apiKey) return;
     try {
-        const resp = await fetch(`${API_BASE}/api/v1/browser/status`);
+        const resp = await fetch(`${config.apiBase}/api/v1/browser/status`, {
+            headers: {'Authorization': `Bearer ${config.apiKey}`}
+        });
         if (!resp.ok) return;
         const data = await resp.json();
         document.getElementById('queue-count').textContent = data.queueCount || 0;
         document.getElementById('queue-status').textContent = data.queueCount ? `${data.queueCount} pending` : 'No pending tasks';
-        updateConnectionStatus('connected');
+        updateConnectionStatus(data.connected ? 'connected' : 'disconnected');
     } catch {
         updateConnectionStatus('disconnected');
     }

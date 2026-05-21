@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -137,13 +138,30 @@ func (s *StdioServer) callTool(params map[string]interface{}) (interface{}, erro
 		target = t
 	}
 
+	intent := name
+	if i, ok := args["intent"].(string); ok && i != "" {
+		intent = i
+	}
+
 	reqBody := map[string]interface{}{
 		"type":   "browser",
 		"target": target,
-		"intent": name,
+		"intent": intent,
 	}
 	if url, ok := args["url"].(string); ok {
 		reqBody["url"] = url
+	}
+	if selector, ok := args["selector"].(string); ok {
+		reqBody["selector"] = selector
+	}
+	if text, ok := args["text"].(string); ok {
+		reqBody["text"] = text
+	}
+	if query, ok := args["query"].(string); ok {
+		reqBody["query"] = query
+	}
+	if fullPage, ok := args["fullPage"].(bool); ok {
+		reqBody["fullPage"] = fullPage
 	}
 
 	data, _ := json.Marshal(reqBody)
@@ -157,11 +175,42 @@ func (s *StdioServer) callTool(params map[string]interface{}) (interface{}, erro
 	}
 	defer resp.Body.Close()
 
-	var result map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("browser task failed (%d): %s", resp.StatusCode, string(body))
 	}
-	return map[string]interface{}{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("%v", result)}}}, nil
+
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("invalid response: %s", string(body))
+	}
+
+	// Format a concise text summary for the LLM
+	text := formatBrowserResponse(result)
+	return map[string]interface{}{"content": []map[string]string{{"type": "text", "text": text}}}, nil
+}
+
+func formatBrowserResponse(result map[string]interface{}) string {
+	status, _ := result["status"].(string)
+	adapterKind, _ := result["adapter_kind"].(string)
+	summary, _ := result["extracted_text_summary"].(string)
+	visited, _ := result["visited_urls"].([]interface{})
+	var urls []string
+	for _, u := range visited {
+		if s, ok := u.(string); ok {
+			urls = append(urls, s)
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Browser task %s via %s", status, adapterKind)
+	if len(urls) > 0 {
+		fmt.Fprintf(&b, "\nVisited: %s", strings.Join(urls, ", "))
+	}
+	if summary != "" {
+		fmt.Fprintf(&b, "\n%s", summary)
+	}
+	return b.String()
 }
 
 func (s *StdioServer) writeError(w io.Writer, id interface{}, code int, message string) error {

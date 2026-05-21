@@ -44,6 +44,7 @@ import (
 	"odin-os/internal/core/skillbinding"
 	coreworkspace "odin-os/internal/core/workspace"
 	"odin-os/internal/core/workspaces"
+	"odin-os/internal/adapters/huginnbrowser"
 	"odin-os/internal/e2e"
 	"odin-os/internal/executors/contract"
 	executorrouter "odin-os/internal/executors/router"
@@ -378,9 +379,12 @@ func Run(ctx context.Context, root string, args []string, stdin io.Reader, stdou
 	case "browser":
 		return runBrowser(ctx, app, args[1:], stdout)
 	case "mcp":
-		apiBase := "http://localhost" + cfg.Service.HTTPAddr
+		apiBase := cfg.Service.HTTPAddr
+		if strings.HasPrefix(apiBase, ":") {
+			apiBase = "localhost" + apiBase
+		}
 		if !strings.HasPrefix(apiBase, "http://") && !strings.HasPrefix(apiBase, "https://") {
-			apiBase = "http://" + strings.TrimPrefix(apiBase, "http://")
+			apiBase = "http://" + apiBase
 		}
 		return commands.RunMCP(ctx, cfg.AdminToken, apiBase, args[1:], stdout)
 	case "transition":
@@ -6808,6 +6812,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 	}
 	defer listener.Close()
 
+	extensionPool := huginnbrowser.NewConnectionPool()
 	server := &stdhttp.Server{
 		Handler: apihttp.NewCapabilitiesHandler(apihttp.CapabilitiesDependencies{
 			Gateway:    newServeCapabilityGateway(app),
@@ -6828,6 +6833,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 					},
 				},
 				AdminToken: cfg.AdminToken,
+				ConnectionPool: extensionPool,
 				Admin: serveDashboardAdmin{
 					ImmediateNotReady: &immediateNotReady,
 					RuntimeState:      stateService,

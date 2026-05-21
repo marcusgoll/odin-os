@@ -42,3 +42,12 @@ func (p *ConnectionPool) Count() int {
 	defer p.mu.RUnlock()
 	return len(p.connections)
 }
+
+func (p *ConnectionPool) Any() (string, *websocket.Conn, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for id, conn := range p.connections {
+		return id, conn, true
+	}
+	return "", nil, false
+}
