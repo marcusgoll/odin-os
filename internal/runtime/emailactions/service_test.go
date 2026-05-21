@@ -130,6 +130,70 @@ func TestActionLink(t *testing.T) {
 	}
 }
 
+func TestPreviewPending(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	store, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	project, err := store.CreateProject(ctx, sqlite.CreateProjectParams{
+		Key:     "test-project",
+		Name:    "Test Project",
+		Scope:   "test",
+		GitRoot: "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	task, err := store.CreateTask(ctx, sqlite.CreateTaskParams{
+		ProjectID:   project.ID,
+		Key:         "task-1",
+		Title:       "Test task",
+		Status:      "blocked",
+		Scope:       "test",
+		RequestedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	_, err = store.RequestApproval(ctx, sqlite.RequestApprovalParams{
+		TaskID: task.ID,
+		Status: "pending",
+	})
+	if err != nil {
+		t.Fatalf("request approval: %v", err)
+	}
+
+	svc := Service{
+		Store:     store,
+		Recipient: "test@example.com",
+		BaseURL:   "http://localhost:8080",
+		Secret:    "test-secret",
+	}
+
+	preview, err := svc.PreviewPending(ctx, time.Now())
+	if err != nil {
+		t.Fatalf("PreviewPending: %v", err)
+	}
+	if preview.To != "test@example.com" {
+		t.Fatalf("To = %q, want test@example.com", preview.To)
+	}
+	if len(preview.Items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(preview.Items))
+	}
+	if preview.Items[0].QueueID != "approval:1" {
+		t.Fatalf("unexpected queue ID: %s", preview.Items[0].QueueID)
+	}
+}
+
 func TestRenderMIME(t *testing.T) {
 	svc := Service{
 		From: "odin@localhost",
