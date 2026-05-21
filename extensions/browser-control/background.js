@@ -172,7 +172,7 @@ async function getActiveTab() {
     return tabs[0];
 }
 
-// Handle screenshot requests from content script
+// Handle messages from content script and side panel
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'capture_screenshot') {
         (async () => {
@@ -184,6 +184,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 }
                 const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {format: 'png'});
                 sendResponse({status: 'success', screenshot: dataUrl});
+            } catch (err) {
+                sendResponse({status: 'error', error: err.message});
+            }
+        })();
+        return true; // async
+    }
+    if (request.type === 'reconnect') {
+        (async () => {
+            try {
+                await loadConfig();
+                if (ws) {
+                    ws.close();
+                }
+                connect();
+                sendResponse({status: 'reconnecting'});
             } catch (err) {
                 sendResponse({status: 'error', error: err.message});
             }

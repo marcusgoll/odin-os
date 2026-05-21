@@ -87,10 +87,17 @@ function getActionsForPageType(type) {
     return defaults;
 }
 
+const ACTION_TO_INTENT = {
+    screenshot: 'browser_screenshot',
+    extract: 'browser_extract',
+    fill_form: 'browser_type'
+};
+
 async function onLocalAction(e) {
     const action = e.target.dataset.action;
     if (!action) return;
-    await createTask(currentTab.url, 'local', action);
+    const intent = ACTION_TO_INTENT[action] || action;
+    await createTask(currentTab.url, 'local', intent);
 }
 
 async function createTask(url, target, intent) {
