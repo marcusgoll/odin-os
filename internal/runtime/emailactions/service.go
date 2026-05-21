@@ -37,6 +37,13 @@ type DispatchResult struct {
 	ItemCount int
 }
 
+// PreviewResult reports what would be sent.
+type PreviewResult struct {
+	To      string
+	Subject string
+	Items   []emailItem
+}
+
 type tokenClaims struct {
 	Version             int    `json:"v"`
 	Recipient           string `json:"recipient"`
@@ -114,6 +121,24 @@ func (s Service) DispatchPending(ctx context.Context, now time.Time) (DispatchRe
 	}
 
 	return DispatchResult{Sent: true, ItemCount: len(items)}, nil
+}
+
+// PreviewPending builds the email preview without sending it.
+func (s Service) PreviewPending(ctx context.Context, now time.Time) (PreviewResult, error) {
+	items, err := s.buildItems(ctx, now)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	recipient := strings.TrimSpace(s.Recipient)
+	if recipient == "" {
+		recipient = "marcusgoll@gmail.com"
+	}
+	subject := fmt.Sprintf("Odin needs %d approval/review decision(s)", len(items))
+	return PreviewResult{
+		To:      recipient,
+		Subject: subject,
+		Items:   items,
+	}, nil
 }
 
 func (s Service) buildItems(ctx context.Context, now time.Time) ([]emailItem, error) {
