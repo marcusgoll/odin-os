@@ -276,8 +276,17 @@ func TestResolveBrowserMutationReceiptRequiresContinuation(t *testing.T) {
 	ctx := context.Background()
 	store := openApprovalTestStore(t)
 	fixture := seedBrowserMutationApproval(t, ctx, store)
+	service := Service{Store: store}
 
-	result, err := Service{Store: store}.Resolve(ctx, ResolveParams{
+	detail, err := service.Detail(ctx, fixture.Approval.ID)
+	if err != nil {
+		t.Fatalf("Detail() error = %v", err)
+	}
+	if detail.ContinuationKind != "browser_mutation" {
+		t.Fatalf("Detail().ContinuationKind = %q, want browser_mutation", detail.ContinuationKind)
+	}
+
+	result, err := service.Resolve(ctx, ResolveParams{
 		ApprovalID: fixture.Approval.ID,
 		Action:     "approve",
 		DecisionBy: "operator",
