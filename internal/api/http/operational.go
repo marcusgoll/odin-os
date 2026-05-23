@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"odin-os/internal/adapters/huginnbrowser"
 	coreprojects "odin-os/internal/core/projects"
 	coreworkspace "odin-os/internal/core/workspace"
 	"odin-os/internal/core/workspaces"
@@ -51,6 +52,7 @@ type Dependencies struct {
 	GitHubIssueIngester  GitHubIssueIngester
 	RegistrySnapshot     registry.Snapshot
 	Registry             coreprojects.Registry
+	ConnectionPool       *huginnbrowser.ConnectionPool
 }
 
 const operationalProbeCacheFreshAge = 45 * time.Second
@@ -529,6 +531,15 @@ func NewOperationalHandler(deps Dependencies) http.Handler {
 		writer.WriteHeader(http.StatusOK)
 		_, _ = writer.Write([]byte(metricsvc.Render(snapshot)))
 	})
+	var extWS *extensionWSHandler
+	if deps.ConnectionPool != nil {
+		extWS = NewExtensionWSHandlerWithPool(deps.AdminToken, deps.ConnectionPool)
+	} else {
+		extWS = newExtensionWSHandler(deps.AdminToken)
+	}
+	mux.HandleFunc("/ws/extension", extWS.ServeHTTP)
+	mux.HandleFunc("/api/v1/tasks", handleBrowserTask(deps))
+	mux.HandleFunc("/api/v1/browser/status", handleBrowserStatus(deps))
 	mux.HandleFunc("/workspace", func(writer http.ResponseWriter, request *http.Request) {
 		if deps.ReadModels == nil {
 			http.Error(writer, "read models unavailable", http.StatusServiceUnavailable)
@@ -904,6 +915,133 @@ func handleBrowserSessionHandoffComplete(writer http.ResponseWriter, request *ht
 		return
 	}
 	writeJSON(writer, http.StatusOK, browserSessionHandoffCompletionResponse{Completion: view})
+}
+
+func handleBrowserTask(deps Dependencies) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := authenticateBrowserRequest(writer, request, deps.AdminToken); err != nil {
+			return
+		}
+
+		var payload struct {
+			Type             string `json:"type"`
+			Target           string `json:"target"`
+			Intent           string `json:"intent"`
+			URL              string `json:"url"`
+			Selector         string `json:"selector"`
+			Text             string `json:"text"`
+			Query            string `json:"query"`
+			FullPage         bool   `json:"fullPage"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 1<<20)).Decode(&payload); err != nil {
+			writeAPIError(writer, http.StatusBadRequest, "browser_task_invalid_payload", err.Error())
+			return
+		}
+		if payload.Type != "browser" {
+			writeAPIError(writer, http.StatusBadRequest, "browser_task_invalid_type", "type must be 'browser'")
+			return
+		}
+
+		target := payload.Target
+		if target == "" {
+			target = "remote"
+		}
+
+		rawURL := strings.TrimSpace(payload.URL)
+		var allowedDomains []string
+		var startURLs []string
+		if rawURL != "" {
+			startURLs = []string{rawURL}
+			u, err := url.Parse(rawURL)
+			if err == nil && u.Host != "" {
+				allowedDomains = []string{u.Hostname()}
+			}
+		}
+		if len(allowedDomains) == 0 {
+			allowedDomains = []string{"*"}
+		}
+
+		adapter := huginnbrowser.SelectAdapterFromEnv()
+		if target == "local" {
+			if deps.ConnectionPool != nil && deps.ConnectionPool.Count() > 0 {
+				adapter = huginnbrowser.NewPoolAdapter(deps.ConnectionPool)
+			} else {
+				writeAPIError(writer, http.StatusServiceUnavailable, "local_browser_offline", "no browser extension is connected")
+				return
+			}
+		}
+
+		objective := fmt.Sprintf("Browser task: %s", payload.Intent)
+		if payload.Intent == "browser_screenshot" {
+			objective = "Take a screenshot"
+		}
+		if payload.Intent == "browser_click" {
+			objective = fmt.Sprintf("Click element: %s", payload.Selector)
+		}
+		if payload.Intent == "browser_type" {
+			objective = fmt.Sprintf("Type into element: %s", payload.Selector)
+		}
+		if payload.Intent == "browser_extract" {
+			objective = fmt.Sprintf("Extract data: %s", payload.Query)
+		}
+		if payload.Intent == "browser_get_dom" {
+			objective = "Get page DOM"
+		}
+
+		req := huginnbrowser.Request{
+			Objective:          objective,
+			StartURLs:          startURLs,
+			AllowedDomains:     allowedDomains,
+			MaxPages:           1,
+			MaxDurationSeconds: 30,
+			EvidenceRequired:   true,
+			Target:             target,
+		}
+		// Pass screenshot hint for the extension to detect
+		if payload.Intent == "browser_screenshot" {
+			req.Mode = "screenshot"
+		}
+
+		ctx, cancel := context.WithTimeout(request.Context(), 35*time.Second)
+		defer cancel()
+
+		resp, err := adapter.Run(ctx, req)
+		if err != nil {
+			writeAPIError(writer, http.StatusInternalServerError, "browser_task_failed", err.Error())
+			return
+		}
+		writeJSON(writer, http.StatusOK, resp)
+	}
+}
+
+func handleBrowserStatus(deps Dependencies) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet {
+			http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := authenticateBrowserRequest(writer, request, deps.AdminToken); err != nil {
+			return
+		}
+		connected := deps.ConnectionPool != nil && deps.ConnectionPool.Count() > 0
+		writeJSON(writer, http.StatusOK, map[string]interface{}{
+			"connected":  connected,
+			"queueCount": 0,
+		})
+	}
+}
+
+func authenticateBrowserRequest(writer http.ResponseWriter, request *http.Request, adminToken string) error {
+	token := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")
+	if subtle.ConstantTimeCompare([]byte(token), []byte(adminToken)) != 1 {
+		writeAPIError(writer, http.StatusUnauthorized, "unauthorized", "invalid or missing token")
+		return fmt.Errorf("unauthorized")
+	}
+	return nil
 }
 
 func parseBrowserSessionHandoffCompletionID(writer http.ResponseWriter, request *http.Request) (string, bool, error) {

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="header">
+    <span>🐦 Odin</span>
+    <span id="connection-status"><span class="status-dot status-disconnected"></span>Disconnected</span>
+  </div>
+
+  <div class="section">
+    <div class="label">Settings</div>
+    <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+      <input type="text" id="setting-api-base" placeholder="API Base URL" style="padding:6px;border-radius:4px;border:1px solid #333;background:#1a1a1a;color:#eee;font-size:12px;">
+      <input type="password" id="setting-api-key" placeholder="API Key" style="padding:6px;border-radius:4px;border:1px solid #333;background:#1a1a1a;color:#eee;font-size:12px;">
+      <input type="text" id="setting-ws-url" placeholder="WebSocket URL" style="padding:6px;border-radius:4px;border:1px solid #333;background:#1a1a1a;color:#eee;font-size:12px;">
+      <button id="btn-save-settings" style="padding:6px 12px;background:#2a4a2a;color:#8f8;border:none;border-radius:4px;cursor:pointer;font-size:12px;">Save Settings</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="label">Local Browser</div>
+    <div class="page-title" id="page-title">—</div>
+    <div class="page-url" id="page-url">—</div>
+    <div class="actions" id="local-actions">
+      <button data-action="screenshot">📸 Screenshot</button>
+      <button data-action="extract">📄 Extract</button>
+    </div>
+    <div class="task-card" id="local-task" style="display:none;">
+      <div class="task-status" id="local-task-status">No active task</div>
+      <div style="font-size:11px;color:#aaa;" id="local-task-detail"></div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div class="label">Remote Agent</div>
+      <span style="font-size:10px;color:#888;" id="remote-status">homelab ● idle</span>
+    </div>
+    <div class="screenshot-thumb" id="remote-screenshot">[No screenshot]</div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:6px;">Queue (<span id="queue-count">0</span>)</div>
+    <div style="font-size:11px;color:#888;margin-bottom:10px;" id="queue-status">No pending tasks</div>
+    <div class="actions">
+      <button id="btn-add-task">➕ Add Task</button>
+    </div>
+  </div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

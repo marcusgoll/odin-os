@@ -41,6 +41,7 @@ type ReadOnlyTask struct {
 	BrowserSessionID   int64                       `json:"browser_session_id,omitempty"`
 	BrowserSession     *BrowserSessionReference    `json:"browser_session,omitempty"`
 	Actions            []string                    `json:"actions,omitempty"`
+	Target             string                      `json:"target,omitempty"`
 }
 
 type PageResult = huginnbrowser.PageResult
@@ -62,6 +63,7 @@ type WorkEvidenceTask struct {
 	BrowserSessionID   int64                       `json:"browser_session_id,omitempty"`
 	BrowserSession     *BrowserSessionReference    `json:"browser_session,omitempty"`
 	Actions            []string                    `json:"actions,omitempty"`
+	Target             string                      `json:"target,omitempty"`
 }
 
 type PluginRequest struct {
@@ -80,6 +82,7 @@ type PluginRequest struct {
 	BrowserSession     *BrowserSessionReference    `json:"browser_session,omitempty"`
 	Actions            []string                    `json:"actions,omitempty"`
 	RequestedBy        string                      `json:"requested_by,omitempty"`
+	Target             string                      `json:"target,omitempty"`
 }
 
 type EvidenceArtifact struct {
@@ -177,6 +180,7 @@ type PluginRunner interface {
 type Service struct {
 	Store          *sqlite.Store
 	Adapter        huginnbrowser.Adapter
+	LocalAdapter   huginnbrowser.Adapter
 	MutationDriver MutationDriver
 }
 
@@ -300,6 +304,9 @@ func (service Service) Run(ctx context.Context, task ReadOnlyTask) (Result, erro
 	}
 	resolvedTask.BrowserSession = sessionRef
 	adapter := service.Adapter
+	if resolvedTask.Target == "local" && service.LocalAdapter != nil {
+		adapter = service.LocalAdapter
+	}
 	if adapter == nil {
 		adapter = huginnbrowser.SelectAdapterFromEnv()
 	}
@@ -314,6 +321,7 @@ func (service Service) Run(ctx context.Context, task ReadOnlyTask) (Result, erro
 		EvidenceRequired:   resolvedTask.EvidenceRequired,
 		SiteProfiles:       append([]huginnbrowser.SiteProfile{}, resolvedTask.SiteProfiles...),
 		BrowserSession:     cloneBrowserSessionReference(resolvedTask.BrowserSession),
+		Target:             resolvedTask.Target,
 	})
 	if err != nil {
 		return Result{
@@ -413,6 +421,9 @@ func (service Service) RunWorkEvidence(ctx context.Context, task WorkEvidenceTas
 		return Result{}, err
 	}
 	adapter := service.Adapter
+	if resolvedTask.Target == "local" && service.LocalAdapter != nil {
+		adapter = service.LocalAdapter
+	}
 	if adapter == nil {
 		adapter = huginnbrowser.SelectAdapterFromEnv()
 	}
@@ -426,6 +437,7 @@ func (service Service) RunWorkEvidence(ctx context.Context, task WorkEvidenceTas
 		EvidenceRequired:   resolvedTask.EvidenceRequired,
 		SiteProfiles:       append([]huginnbrowser.SiteProfile{}, resolvedTask.SiteProfiles...),
 		BrowserSession:     cloneBrowserSessionReference(resolvedTask.BrowserSession),
+		Target:             resolvedTask.Target,
 	})
 	if adapterErr != nil {
 		adapterResponse = huginnbrowser.Response{
@@ -539,6 +551,7 @@ func (request PluginRequest) readOnlyTask() ReadOnlyTask {
 		BrowserSessionID:   request.BrowserSessionID,
 		BrowserSession:     cloneBrowserSessionReference(request.BrowserSession),
 		Actions:            append([]string{}, request.Actions...),
+		Target:             request.Target,
 	}
 }
 
@@ -556,6 +569,7 @@ func (request PluginRequest) workEvidenceTask() WorkEvidenceTask {
 		BrowserSessionID:   request.BrowserSessionID,
 		BrowserSession:     cloneBrowserSessionReference(request.BrowserSession),
 		Actions:            append([]string{}, request.Actions...),
+		Target:             request.Target,
 	}
 }
 
@@ -572,6 +586,7 @@ func (task WorkEvidenceTask) readOnlyTask() ReadOnlyTask {
 		BrowserSessionID:   task.BrowserSessionID,
 		BrowserSession:     cloneBrowserSessionReference(task.BrowserSession),
 		Actions:            append([]string{}, task.Actions...),
+		Target:             task.Target,
 	}
 }
 
