@@ -1411,13 +1411,22 @@ func TestRunXBioRequestAndApplyUsesOdinApprovalSurface(t *testing.T) {
 	if task.Status != "blocked" || task.BlockedReason != "approval_required" {
 		t.Fatalf("task after x request status=%q blocked_reason=%q, want pending approval", task.Status, task.BlockedReason)
 	}
-	if _, err := app.Store.ResolveApproval(ctx, sqlite.ResolveApprovalParams{
-		ApprovalID: request.ApprovalID,
-		Status:     "approved",
-		DecisionBy: "operator",
-		Reason:     "approved first-class X bio proof",
-	}); err != nil {
-		t.Fatalf("ResolveApproval() error = %v", err)
+
+	stdout.Reset()
+	if err := runApprovals(ctx, app, []string{"show", int64String(request.ApprovalID), "--json"}, &stdout); err != nil {
+		t.Fatalf("runApprovals(show) error = %v\n%s", err, stdout.String())
+	}
+	wantOnApprove := `"on_approve": "browser continuation required; run odin x bio apply --approval-id ` + int64String(request.ApprovalID) + ` after approval"`
+	if output := stdout.String(); !strings.Contains(output, wantOnApprove) {
+		t.Fatalf("approvals show output = %s, want browser continuation on_approve wording", output)
+	}
+
+	stdout.Reset()
+	if err := runApprovals(ctx, app, []string{"resolve", int64String(request.ApprovalID), "approve", "approved", "first-class", "X", "bio", "proof", "--json"}, &stdout); err != nil {
+		t.Fatalf("runApprovals(resolve) error = %v\n%s", err, stdout.String())
+	}
+	if output := stdout.String(); !strings.Contains(output, `"summary": "approval granted; browser continuation required"`) {
+		t.Fatalf("approvals resolve output = %s, want browser continuation receipt", output)
 	}
 	task, err = app.Store.GetTask(ctx, request.TaskID)
 	if err != nil {

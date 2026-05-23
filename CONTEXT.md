@@ -221,6 +221,7 @@ _Avoid_: analytics scrape, crawler result
 - Canonical duplicate linking should be cooldown-bounded so equivalent signals after the dedupe window create a fresh active **Intake Item** instead of linking forever to an old canonical item
 - An **Intake Item** should carry an Odin-owned **Dedupe Key** derived from **Workspace**, source family, and normalized signal fingerprint rather than relying on raw payload similarity alone
 - Adapters and connectors should provide normalized source facts, while Odin core computes the final **Dedupe Key** centrally so duplicate identity stays consistent across ingress paths
+- n8n is an external intake adapter, not an execution authority. n8n-originated alerts and generic webhooks should enter Odin as raw **Intake Items** first; only Odin-owned processing, review, approval, or explicitly queued compatibility lanes may promote them into executable work.
 - An **Intake Item** should persist its **Source Facts** alongside the derived **Dedupe Key** so duplicate and routing decisions remain auditable and recomputable
 - An **Intake Item** should persist the **Dedupe Recipe Version** used to derive its **Dedupe Key** so later recomputation remains honest when Odin changes normalization or fingerprinting logic
 - A **Social Copilot** creates and revises **Social Drafts**

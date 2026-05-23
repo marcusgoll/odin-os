@@ -53,10 +53,11 @@ type ResolveParams struct {
 }
 
 type Detail struct {
-	Approval        sqlite.Approval
-	Task            sqlite.Task
-	ResumeState     *checkpoints.ResumeState
-	ResolverSupport ResolverSupport
+	Approval         sqlite.Approval
+	Task             sqlite.Task
+	ResumeState      *checkpoints.ResumeState
+	ResolverSupport  ResolverSupport
+	ContinuationKind string
 }
 
 type ResolveResult struct {
@@ -100,12 +101,23 @@ func (service Service) Detail(ctx context.Context, approvalID int64) (Detail, er
 	if isTaskBackedApproval(approval, task) {
 		support = ResolverSupported
 	}
+	continuationKind := ""
+	if isTaskBackedApproval(approval, task) {
+		if _, err := service.Store.GetBrowserMutationRequestByApproval(ctx, approval.ID); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				return Detail{}, err
+			}
+		} else {
+			continuationKind = "browser_mutation"
+		}
+	}
 
 	return Detail{
-		Approval:        approval,
-		Task:            task,
-		ResumeState:     resumeState,
-		ResolverSupport: support,
+		Approval:         approval,
+		Task:             task,
+		ResumeState:      resumeState,
+		ResolverSupport:  support,
+		ContinuationKind: continuationKind,
 	}, nil
 }
 

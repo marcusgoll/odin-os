@@ -53,6 +53,7 @@ import (
 	"odin-os/internal/runtime/checkpoints"
 	conversationsvc "odin-os/internal/runtime/conversation"
 	delegationsvc "odin-os/internal/runtime/delegations"
+	"odin-os/internal/runtime/emailactions"
 	runtimeevents "odin-os/internal/runtime/events"
 	"odin-os/internal/runtime/factory"
 	factoryengine "odin-os/internal/runtime/factoryengine"
@@ -60,7 +61,6 @@ import (
 	healthsvc "odin-os/internal/runtime/health"
 	"odin-os/internal/runtime/jobs"
 	mediasvc "odin-os/internal/runtime/media"
-	"odin-os/internal/runtime/emailactions"
 	runtimenotifications "odin-os/internal/runtime/notifications"
 	runtimeoverview "odin-os/internal/runtime/overview"
 	"odin-os/internal/runtime/projections"
@@ -1504,7 +1504,7 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 			}
 			allowedActions := approvalOperatorAllowedActions(detail.Approval.Status, resolverSupport)
 			nextSteps := approvalOperatorNextSteps(detail.Approval.ID, detail.Approval.Status, resolverSupport)
-			onApprove := approvalOperatorOnApprove(resolverSupport)
+			onApprove := approvalOperatorOnApprove(detail.Approval.ID, resolverSupport, detail.ContinuationKind)
 			return commands.WriteJSON(stdout, struct {
 				ID              int64    `json:"id"`
 				Status          string   `json:"status"`
@@ -1559,7 +1559,7 @@ func runApprovals(ctx context.Context, app bootstrap.App, args []string, stdout 
 		if _, err := fmt.Fprintf(stdout, "next_steps=%s\n", approvalOperatorNextSteps(detail.Approval.ID, detail.Approval.Status, resolverSupport)); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(stdout, "on_approve=%s\n", approvalOperatorOnApprove(resolverSupport))
+		_, err = fmt.Fprintf(stdout, "on_approve=%s\n", approvalOperatorOnApprove(detail.Approval.ID, resolverSupport, detail.ContinuationKind))
 		return err
 	}
 	if len(remaining) > 0 && strings.EqualFold(remaining[0], "resolve") {
@@ -6355,7 +6355,7 @@ func listPendingApprovals(ctx context.Context, store *sqlite.Store, resolved sco
 			Reason:          approvalOperatorReason(view.Status, resolverSupport),
 			AllowedActions:  approvalOperatorAllowedActions(view.Status, resolverSupport),
 			NextSteps:       approvalOperatorNextSteps(view.ApprovalID, view.Status, resolverSupport),
-			OnApprove:       approvalOperatorOnApprove(resolverSupport),
+			OnApprove:       approvalOperatorOnApprove(detail.Approval.ID, resolverSupport, detail.ContinuationKind),
 		})
 	}
 	return approvals, nil
@@ -6397,8 +6397,11 @@ func approvalOperatorNextSteps(approvalID int64, status string, resolverSupport 
 	return fmt.Sprintf("inspect with odin approvals show %d; already %s", approvalID, status)
 }
 
-func approvalOperatorOnApprove(resolverSupport string) string {
+func approvalOperatorOnApprove(approvalID int64, resolverSupport string, continuationKind string) string {
 	if resolverSupport == string(approvalsvc.ResolverSupported) {
+		if continuationKind == "browser_mutation" {
+			return fmt.Sprintf("browser continuation required; run odin x bio apply --approval-id %d after approval", approvalID)
+		}
 		return "task unblocked or registered continuation starts"
 	}
 	return "not resolved; inspect only"
@@ -6461,7 +6464,7 @@ func listAllApprovals(ctx context.Context, store *sqlite.Store, resolved scope.R
 			Reason:          reason,
 			AllowedActions:  approvalOperatorAllowedActions(detail.Approval.Status, string(detail.ResolverSupport)),
 			NextSteps:       approvalOperatorNextSteps(detail.Approval.ID, detail.Approval.Status, string(detail.ResolverSupport)),
-			OnApprove:       approvalOperatorOnApprove(string(detail.ResolverSupport)),
+			OnApprove:       approvalOperatorOnApprove(detail.Approval.ID, string(detail.ResolverSupport), detail.ContinuationKind),
 		})
 	}
 	return approvals, nil
@@ -6897,6 +6900,7 @@ func runServe(ctx context.Context, app bootstrap.App, cfg appconfig.Config, stdo
 					RuntimeRoot: cfg.RuntimeRoot,
 					Logger:      logger,
 				},
+				N8NWebhookToken:     os.Getenv("ODIN_N8N_WEBHOOK_TOKEN"),
 				GitHubWebhookSecret: os.Getenv("ODIN_GITHUB_WEBHOOK_SECRET"),
 				GitHubIssueIngester: triggers.Service{Store: app.Store, Registry: app.Registry},
 			}),
