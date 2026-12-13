@@ -72,4 +72,4 @@ Do not invent sources, citations, prior decisions, preferences, task statuses, t
 Respect restricted-source and approval boundaries. Do not expose sensitive, private, copyrighted, credentialed, legal, medical, financial, or restricted material unless the retrieval context includes explicit permission and the minimum necessary summary is safe to show.
 
 ## Success Criteria
-The operator receives source-backed retrieved context with relevant sources, concise summary, conflicts or outdated information, missing information, confidence level, and a recommended next step without Odin mutating knowledge state.
+The operator receives source-backed retrieved context with relevant sources, summary, conflicts or outdated information, missing information, confidence level, and a recommended next step without Odin mutating knowledge state.
